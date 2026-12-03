@@ -1,0 +1,454 @@
+# Credits
+
+## SebastianVI
+
+SebastianVI is Darner's engine with ReVIctory's launcher, Mod Loader, mods and in-game additions
+on top. It is free software under the GNU GPL, version 3 or later (see `LICENSE`).
+
+- **Darner** by **TrustNo1** and its contributors (listed below): the engine this tree is a copy of.
+- **VIctory** and **ReVIctory**, their upstream authors and the forks they drew from: the
+  launcher, the Mod Loader and mod format, the overlay and the PC controls.
+- **Belobug**: the key system (PC keys and drive mode) and the file overlay for mods.
+- **Cursor** (`apps/darner/assets/cursor.cur`): from VIctory by Belobug.
+- **Font** (`crates/darner-gpu/src/overlay/ui/LiberationSansNarrow-Bold.ttf`): Liberation Sans Narrow, SIL Open Font License 1.1 (text in `OFL.txt` beside it).
+- **AMD FidelityFX SDK 2.4.0** (Copyright (C) Advanced Micro Devices, Inc., MIT licence): AMD's own signed
+  files, unchanged, with their licence in `apps/darner/redist/fidelityfx-2.4.0`. A build that finds them
+  there carries them, and the first-run setup writes them into the user's data folder. Nothing is downloaded.
+- Nothing of the game is in this tree or in the program: the launcher's background and the game's faces are
+  read at run time from the user's own files (`launcher-art` and `ui-fonts` in the data folder).
+
+## Darner
+
+This repository was restarted with a single first commit on 2026-12-01. The code is the work of
+everyone below, who wrote the commits of the history before that, and of the projects named in
+the README's Credits section. Thank you.
+
+The graphics-heap twin, the 256-byte constant buffers and the conditional flag stores come from a contributor's performance fork (the "scarlett" branch, 2026-12-02).
+
+The name Darner was suggested by [u/Virtual_Spare_3037](https://www.reddit.com/user/Virtual_Spare_3037/).
+
+- 0x4e454f
+- 0xkn0wh3r3
+- 101Leafy
+- 1mosce
+- 73N1X
+- 9hvn9yt2vk-netizen
+- a
+- Abdellah K.
+- abilliontokens
+- Abolfazl Montazer
+- ACSchafer
+- adam
+- Adamit0
+- adelmosabba
+- adhd-speed
+- Advait Palve
+- adwen-007
+- Afutuga
+- AgneyaK
+- Ahyildiz
+- aidanthehorrible
+- AlanQiang0418
+- alessiodeia
+- Alex Pogorov
+- Alilou92
+- Alxspb
+- Andrea Casale
+- Andreww2009
+- AnoHunted
+- armin
+- ArnoX5
+- artor410
+- ashrafsdrop
+- AsterionXeity
+- aventureroestelar-source
+- AwkGrep256
+- Aws
+- Babu Akhil
+- BackseatDrivers-Unbound
+- BaggyALPHA
+- ballsimulation
+- banaanpapa
+- Barbital11111
+- BastienRdz
+- BE29ZZ
+- bigboss22869
+- Bionov
+- Biskwit
+- BlackBookOfficial
+- Blitzball996
+- Bloxive
+- Bora Sevim
+- borntofrag
+- Brazzo978
+- broccolize
+- brucegrapes
+- Bruno Magalhães
+- Burak Bayraktaroglu
+- burgmarcos
+- bvtterbroot
+- cadfan
+- cafeoh
+- Caillou
+- Calvix2k
+- Cannnabis
+- cansevenhalim0-ui
+- Capt-Speed
+- Carlos Sant'Anna
+- cccw
+- CDworks-Design
+- chaseb64
+- Chris James
+- Claude
+- cnuonr
+- codec_d
+- Codex
+- Codex Assistant
+- compaccount1-coder
+- cosminn1337
+- CowboyBingus
+- CristianCiubancan
+- Cuon7
+- CuteBooty
+- cwWwWwW
+- cxccxc
+- cxchhh
+- CyberCroissant
+- Czer0xx
+- Damokles2
+- danielibabet
+- Darner contributor
+- Darner performance research
+- darner-4060
+- darner-contributor
+- Darnerwillbeours222
+- Dathinel
+- David Palacios
+- Davide
+- dcastell1
+- Demos974
+- Denkiyaa
+- DenseCow
+- derkoch1337
+- Devin
+- DexNom
+- dheerajc8073
+- Diego
+- Diego Casares
+- DiosET3RN0
+- divyeshganta
+- DocBlack89
+- Dominik Fuchs
+- DoubleD17
+- dsh38
+- duckey-dev
+- DueTonight
+- Duff
+- dys
+- dyshay
+- EatCodeSleep2
+- Eduardo Bertozzi
+- Eduardo Oliveira
+- egehan9129
+- Electricrocks
+- ElectroBroskie
+- Elijah Rosen
+- elsi06
+- Enzo Souza Duarte
+- erax4193
+- Erwan Leboucher
+- Escarribur
+- EspressU
+- Ethan Anderson
+- Exorion
+- FaLLenSkiLL
+- Fama Roman
+- fever308
+- FIocker
+- flav
+- Fleurrenza
+- fluffyflattershy-afk
+- fox-5090
+- fromrivertothesea
+- fuzeofficial
+- fxceless
+- g25367329-alt
+- Gabriele Cabrini
+- GANESH.G R
+- Gauss999
+- Gaussian
+- gertvw23
+- ghptc
+- Gilles
+- gilmar-sales
+- gilmarcs
+- Giuseppe Rainone
+- grosterr
+- HailLucifer666
+- Hamody47YT
+- Harnoor Singh
+- harrisotiropoulos-jpg
+- henriazz10
+- Henrique Bueno
+- heresfilly09
+- Hermes Agent
+- heromike405-arch
+- hophaver
+- HQasper
+- hussainmussa
+- iBooM72
+- icdmkg2
+- ifBars
+- igoroliveiradevv
+- illuminatedfellow
+- imjustprism
+- Indy2l
+- invismann
+- IRennie74
+- IridiumLotus
+- IronMan
+- isgti07-hub
+- ismailchaka1
+- ItsMK1
+- itsRevela
+- Jake
+- James
+- JARVIX
+- jaschinski97-ops
+- JCreecher
+- Jeremy Goldberg
+- Jeremy Ruiz
+- Jesper-Andersson
+- jhon17parizotto-byte
+- Jineggegg
+- JoeY54
+- joeypercia
+- John
+- Jonathan
+- Jose
+- JRamos1993
+- JuanF007
+- julio
+- justrealyme
+- k0ma
+- Kajcsi
+- kc01-8
+- KelvinSilvaDev
+- Kenzi
+- Keshav Bihani
+- kewb
+- Kikoarl
+- kkrlock
+- KoLolX3
+- kp
+- krofty
+- Kyle Soderlund
+- L-696
+- lameloball2813-ui
+- LaunchDoesntCode
+- ldanyyl
+- Leonardo Capitani Pansonato
+- LF2000 Builder
+- Local engineering
+- Local Test
+- lordon1a
+- Louis Faust
+- Luca121
+- LucaruluDev
+- Lucas Caldeira
+- LUIS LARIOS
+- Luiz Gustavo Benicio Neves
+- Luiz Neves
+- Luiz Otavio Mello de Campos
+- Lyrnc
+- M4gnif1cus
+- Maledetto
+- Manley.B
+- Manuel Pérez
+- Maraco91
+- marquezini
+- marquezlale-creator
+- Marvis
+- masteraapjes
+- Mateo
+- Mateus Biegalski
+- Matheus
+- mattiolocoding
+- MeckeDev
+- Mehmet Can Özcan
+- Melow-code
+- meower
+- Mericas77
+- mgunes1311-lab
+- Michael Strassburger
+- Mikael Järvinen
+- mikan123pro
+- mikey
+- mint17
+- Mit1123
+- mizzied
+- MMaddoux
+- moe-miau
+- MrSquirrel489
+- mstrmoos
+- Mumogg
+- nathanbzrr
+- Nazzgy
+- NemesisDawn
+- Nick Bell
+- nidea1
+- nino-exe
+- Nixitov
+- noahp
+- Noelmo Melo
+- Noname0202
+- Nosheboo
+- Nostyxx
+- NotADonky43
+- notquiteog
+- NuraadGit
+- nyxctura
+- oddiums
+- OGShotz
+- Omeya Sawant
+- Ondra97
+- openragee
+- P2GR
+- Paul Hachmang
+- Pedro Castro
+- Pedro Fortunato
+- pes7
+- Peter Großmann
+- pgm1207
+- pharos-off
+- Pierrespeick
+- Pietro
+- popsterrs
+- Pototoooo
+- psttt432454
+- PsyloZ
+- qlfu
+- qramiq
+- quaternion
+- r4.
+- Rafa7046
+- raffclar
+- RanoGames
+- Rayane Daoudi
+- RB-404
+- readmet3xt-lab
+- regiumlepidi
+- Remag501
+- remijn
+- Richard
+- robzombie91
+- RVZO6
+- Sadounet01
+- Saitken91
+- saltdam36
+- sansj24k
+- Santiago Quiceno Puerta
+- Saul5662
+- sdelectron
+- seabed-dev
+- Sebastian
+- Sebastian Kondratowicz
+- ShalakZ
+- sharan104
+- Shawn
+- shreezzz
+- shym_v
+- simbaui4life
+- Sinan Mutlu
+- SkivHisink
+- sklzygit
+- SlopComp
+- slyde
+- SmallDevBigNothing
+- smolpupperino
+- spacede
+- spk
+- spook40
+- Starchaser1024
+- Stas Darevskiy
+- steven-seagull27
+- superboynick
+- superhero-520
+- Surendher R
+- T1bolus
+- t90
+- tedin7
+- Tex
+- TG0000
+- tharun-37
+- thatb1end
+- thatblend
+- Theconesfm
+- theOleksiyHoncharov
+- ThePerfomance
+- thesubtleties
+- Thomas Askharoun
+- Tigran Zhampeissov
+- tikD1337
+- timorjay
+- Togicx
+- Tolko
+- Travis Johnson
+- tribbedev
+- Trillazill
+- Tristan1019-user
+- trustno1-code
+- trustno1-coder
+- tupacfan04
+- txmazing
+- tyr0nsur
+- uiliannn
+- unueberlegt
+- upipibi
+- usehoplite[bot]
+- Vanthys
+- Vax
+- VI Personal
+- vilanxVI
+- vilaris
+- viper-community
+- VIREX
+- Vladimir
+- Vladislav
+- vvzxcvv
+- Vyacheslav Venglovsky
+- Walid ben miled
+- Walking Sim Game
+- warmooff-ops
+- Wazzabeee
+- whoalin1
+- wike1701
+- Wiktorxd-1
+- wish131400
+- wrq2007
+- wzl271
+- Xiaobonor
+- xiepeixuan
+- xss3009
+- xteral67
+- Yaekai
+- yanggx98
+- yeedgrthfgv
+- Yorivel
+- Yoruiopz
+- Yoshi-233
+- YounesAH15
+- Your Name
+- Your Name Here
+- Yuanzer
+- yujqitm
+- Yumaste
+- Yusuf Al-Khawaldeh
+- Yve
+- ZazaJr24
+- ZBZD-p
+- zicrwang
+- 李雨峰
+- 王锐琪
+- 给伊莉雅补魔
+- 蜃晞芒
