@@ -9,8 +9,13 @@ on top. It is free software under the GNU GPL, version 3 or later (see `LICENSE`
 - **VIctory** and **ReVIctory**, their upstream authors and the forks they drew from: the
   launcher, the Mod Loader and mod format, the overlay and the PC controls.
 - **Belobug**: the key system (PC keys and drive mode) and the file overlay for mods.
+- **ToLIManl/VIctory-Hydra** (and the forks it credits: foxhound, mandy, Vice-Tay), GPL-3.0-or-later: the larger descriptor remap history (`REMAP_LIMIT`) and the batched write-guarding at submit (`DARNER_GUARD_BATCH`, `crates/darner-gpu/src/watch.rs`).
+- **ByBogdy/victory-bogdy**, nazesaria/VIctory and PastiiJay/klbf-lab, GPL-3.0-or-later: the RDNA 4 meshlet-cull skip and `adapter_ids` (`DARNER_RDNA4_CULL_SKIP`, `crates/darner-gpu/src/pipeline/make.rs`).
+- **ReVIctory** (ReTerryDavis), also carried by ReVictory-RDNA3 and Hydra, GPL-3.0-or-later: the title submit merge (`DARNER_TITLE_SUBMIT_MERGE`, `crates/darner-loader/src/submit_merge.rs`) and the indirect clamp scan and wide batch tables (`DARNER_CLAMP_SCAN`, `DARNER_INDIRECT_BATCH_WIDE`).
+- **Shipped mods** (`apps/darner/mods`): the key and mouse icons (`pc-icons-v3`) are original art made with Codex for this project; each mod file holds only our edits, which the launcher applies to the user's own game files (nothing of the game is in them).
 - **Cursor** (`apps/darner/assets/cursor.cur`): from VIctory by Belobug.
 - **Font** (`crates/darner-gpu/src/overlay/ui/LiberationSansNarrow-Bold.ttf`): Liberation Sans Narrow, SIL Open Font License 1.1 (text in `OFL.txt` beside it).
+- **ESC menu background and logo** (`crates/darner-gpu/src/overlay/ui/esc-art/`): original art made for SebastianVI with Codex, used where the player has no picture of the game's own.
 - **AMD FidelityFX SDK 2.4.0** (Copyright (C) Advanced Micro Devices, Inc., MIT licence): AMD's own signed
   files, unchanged, with their licence in `apps/darner/redist/fidelityfx-2.4.0`. A build that finds them
   there carries them, and the first-run setup writes them into the user's data folder. Nothing is downloaded.

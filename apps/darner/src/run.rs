@@ -823,6 +823,15 @@ pub fn run(
             }
         }
     }
+    // The title's submission thread puts its cache-flush list in the call of
+    // the lists around it (DARNER_TITLE_SUBMIT_MERGE; off without it).
+    // Ported from ReVIctory's run path (GPL-3.0).
+    #[cfg(windows)]
+    if execute {
+        let size = image.info().size_of_image as usize;
+        // SAFETY: the image stays mapped and nothing of it has run yet.
+        unsafe { darner_loader::submit_merge::apply_asked(image.base(), size) };
+    }
     if !execute {
         println!("not executing (pass --execute to start the title)");
         return Ok(());

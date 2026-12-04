@@ -1758,6 +1758,18 @@ pub(crate) fn host_made() -> Option<&'static Host> {
     HOST.get().and_then(|h| h.as_ref())
 }
 
+/// The host adapter's PCI vendor and device ids, `None` without a host device or adapter.
+// From nazesaria/VIctory 3b80921 (via PastiiJay/klbf-lab 7837a7d and ByBogdy/victory-bogdy): Host::adapter_ids.
+pub(crate) fn adapter_ids() -> Option<(u32, u32)> {
+    static IDS: OnceLock<Option<(u32, u32)>> = OnceLock::new();
+    *IDS.get_or_init(|| {
+        let adapter = host()?.adapter.as_ref()?;
+        // SAFETY: a plain adapter query.
+        let desc = unsafe { adapter.GetDesc1() }.ok()?;
+        Some((desc.VendorId, desc.DeviceId))
+    })
+}
+
 pub(crate) fn host() -> Option<&'static Host> {
     HOST.get_or_init(|| match create() {
         Ok(host) => Some(host),
@@ -2025,7 +2037,11 @@ fn create() -> anyhow::Result<Host> {
             .is_ok()
         {
             tracing::info!(min = o1.WaveLaneCountMin, max = o1.WaveLaneCountMax, "host wave lanes");
-            darner_shader::emit::set_host_max_wave(o1.WaveLaneCountMax);
+            // `DARNER_HOST_WAVE=32` translates as for a card of 32-lane waves (the NVIDIA form) on any card,
+            // to time RDNA's native wave32 against wave64 for the title's wave64 compute; part of the cache key.
+            let lanes = std::env::var("DARNER_HOST_WAVE").ok().and_then(|v| v.trim().parse::<u32>().ok())
+                .filter(|&l| l == 32 || l == 64).unwrap_or(o1.WaveLaneCountMax);
+            darner_shader::emit::set_host_max_wave(lanes);
             // (RDNA has waves of 32 and 64, the vendor's older cards of 64 alone.)
             // `DARNER_HOST_RDNA=1` takes any card for one, to time `DARNER_RDNA_FLOAT`'s
             // host-neutral bits (2, the legacy products) elsewhere.
@@ -2562,6 +2578,13 @@ const BATCH_SPARES_KEPT: usize = 512;
 /// ([`HostList::batch_place`]).
 const BATCHES: u32 = 8;
 
+/// The bytes of one [`HostList::batch_args`] buffer for this run's passes:
+/// [`uav_pool::BATCH_ARGS_BYTES`], times 4 with `DARNER_INDIRECT_BATCH_WIDE=1`.
+fn batch_args_bytes() -> u64 {
+    use crate::indirect::batch::{JOBS, Shape};
+    uav_pool::BATCH_ARGS_BYTES / u64::from(JOBS) * u64::from(Shape::current().jobs)
+}
+
 /// A host command list and its allocator, always used together.
 pub(crate) struct HostList {
     /// Its command allocator and when it was made ([`now_ms`]): with
@@ -2715,7 +2738,7 @@ impl Drop for HostList {
             uavs.push(ind);
         }
         let batches = std::mem::take(&mut self.batch_args.get_mut().unwrap_or_else(|e| e.into_inner()).0);
-        uavs.extend(batches.into_iter().map(|b| (b, uav_pool::BATCH_ARGS_BYTES)));
+        uavs.extend(batches.into_iter().map(|b| (b, batch_args_bytes())));
         uav_pool::retire_uavs(uavs);
     }
 }
@@ -11466,6 +11489,27 @@ impl Host {
                     }
                 }
             }
+            // The view memory its lists refresh, guarded in one go (`crate::watch::guard_ahead`,
+            // foxhound PR #80; ported from VIctory-Hydra, `DARNER_GUARD_BATCH=1`): the refreshes
+            // then find it published.
+            if crate::watch::guard_batch() {
+                let mut guard_ranges: Vec<(usize, usize)> =
+                    batch.spans.iter().filter(|s| s.0.guarded_copy()).map(|s| (s.1, s.2)).collect();
+                // Non-once texture staging ranges too, as Hydra does.
+                for list in runs {
+                    for step in &list.deferred().copies {
+                        if let Step::Texture(staging) = step
+                            && !staging.is_once()
+                        {
+                            let (addr, len) = staging.memory();
+                            if len > 0 {
+                                guard_ranges.push((addr, addr + len));
+                            }
+                        }
+                    }
+                }
+                crate::watch::guard_ahead(&guard_ranges);
+            }
             split.part(0);
             next("submit: title bytes under flights' writes");
             // Behind flights: the title wrote memory that a flight's shaders
@@ -14318,7 +14362,9 @@ impl HostList {
     /// and the state the buffer is in. Every batch of a recording has a place
     /// of its own: the executions before it may still read theirs.
     pub(crate) fn batch_place(&self) -> Option<(ID3D12Resource, u32, D3D12_RESOURCE_STATES)> {
-        use crate::indirect::batch::{JOBS, SLOT};
+        use crate::indirect::batch::SLOT;
+        // The jobs of this run's passes (`DARNER_INDIRECT_BATCH_WIDE`).
+        let jobs = crate::indirect::batch::Shape::current().jobs;
         let mut args = self.batch_args.lock().unwrap_or_else(|e| e.into_inner());
         let (buffer, i) = ((args.1 / BATCHES) as usize, args.1 % BATCHES);
         if buffer == args.0.len() {
@@ -14328,7 +14374,7 @@ impl HostList {
             let made = match spare {
                 Some(spare) => spare,
                 None => {
-                    let size = uav_pool::BATCH_ARGS_BYTES;
+                    let size = batch_args_bytes();
                     let made = uav_pool::take_uav(host()?, size)?;
                     name(&made, || format!("indirect batches {size:#x}"));
                     crate::cardledger::retag(&made, crate::cardledger::Kind::Indirect);
@@ -14341,7 +14387,7 @@ impl HostList {
         // (Its first batch finds it as the recording before left it:
         // `batches_common`.)
         let state = if i == 0 { D3D12_RESOURCE_STATE_COMMON } else { D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT };
-        Some((args.0[buffer].clone(), i * JOBS * SLOT, state))
+        Some((args.0[buffer].clone(), i * jobs * SLOT, state))
     }
 
     /// Before the list closes: the buffers of `HostList::between` go back to

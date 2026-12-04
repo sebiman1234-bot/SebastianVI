@@ -274,7 +274,7 @@ fn graphics_tab(engine: &str) -> Tab {
 /// A picture of the game's own for our menu, where the user's machine has
 /// it: `%LOCALAPPDATA%/revictory/esc-menu/<name>.kba` (made from the running
 /// game by `esc-menu/tools/make_bg.py` and `make_logo.py`; never in the
-/// repository). Loaded once; without it the menu keeps its plain look.
+/// repository). Loaded once; without it our own stand-in ([`built_in`]) or the plain look.
 pub(super) fn picture(ctx: &egui::Context, name: &'static str) -> Option<egui::TextureHandle> {
     let id = egui::Id::new(("esc menu picture", name));
     if let Some(t) = ctx.data(|d| d.get_temp::<Option<egui::TextureHandle>>(id)) {
@@ -286,9 +286,23 @@ pub(super) fn picture(ctx: &egui::Context, name: &'static str) -> Option<egui::T
     t
 }
 
+/// Our own stand-ins (original art made for SebastianVI, in the same look) for the pictures a
+/// machine without the game's own ones lacks, so the menu does not fall back to a plain page.
+fn built_in(name: &str) -> Option<&'static [u8]> {
+    match name {
+        "settings-bg" => Some(include_bytes!("esc-art/settings-bg.kba")),
+        "logo" => Some(include_bytes!("esc-art/logo.kba")),
+        _ => None,
+    }
+}
+
 fn load(ctx: &egui::Context, name: &str) -> Option<egui::TextureHandle> {
-    let path = std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("revictory").join("esc-menu").join(format!("{name}.kba"));
-    let image = crate::overlay::kba(&std::fs::read(path).ok()?)?;
+    let path = std::env::var_os("LOCALAPPDATA").map(|d| std::path::PathBuf::from(d).join("revictory").join("esc-menu").join(format!("{name}.kba")));
+    let bytes = path.and_then(|p| std::fs::read(p).ok());
+    let image = match bytes.as_deref().and_then(crate::overlay::kba) {
+        Some(image) => image,
+        None => crate::overlay::kba(built_in(name)?)?,
+    };
     Some(ctx.load_texture(name, image, egui::TextureOptions::LINEAR))
 }
 

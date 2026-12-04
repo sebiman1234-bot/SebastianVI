@@ -18,8 +18,11 @@ pub(super) struct Choices {
     pub fsr: usize,
     /// An index of [`OUTPUTS`].
     pub output: usize,
-    /// FSR 4 frame generation, 2x (needs the PC upscaler).
+    /// Frame generation, 2x: FSR 4's (needs the PC upscaler) or, with `fg_kind`, DLSS's or FSR 3's.
     pub framegen: bool,
+    /// `DARNER_MENU_FG_TYPE` when there is no PC upscaler of ours (`fsr == 0`): "dlss" or "fsr"
+    /// are frame generation kinds that run without it; empty keeps what the engine's file has.
+    pub fg_kind: String,
     /// Milliseconds a frame, as the window steps them ([`CAPS`]); "0.000" is no cap.
     pub cap: String,
     pub series_s: bool,
@@ -52,6 +55,8 @@ pub(super) struct Choices {
 
 /// The PC icons mod that was a switch of its own before the mod loader: on unless that was off.
 const MIGRATED: &str = "pc-icons-v3";
+/// The shipped mods a fresh install starts with (the others are installed, off).
+const DEFAULT_ON: [&str; 3] = ["pc-icons-v3", "pc-menus", "console-mod"];
 
 /// Mouse sensitivity steps: 0.25 to 3.0.
 pub(super) const SENS_STEPS: usize = 12;
@@ -112,6 +117,7 @@ impl Default for Choices {
             fsr: 1,
             output: 1,
             framegen: true,
+            fg_kind: String::new(),
             cap: CAPS[3].0.into(),
             series_s: false,
             borderless: true,
@@ -122,7 +128,7 @@ impl Default for Choices {
             pc_keys: true,
             drive_start: false,
             mod_order: Vec::new(),
-            mods_on: vec![MIGRATED.into()],
+            mods_on: DEFAULT_ON.map(String::from).to_vec(),
             mod_opts: BTreeMap::new(),
             mouse_sens: 3,
             ads_sens: 2,
@@ -179,7 +185,12 @@ impl Choices {
         c.drive_start = on("drive_start", c.drive_start);
         let list = |k: &str| own.get(k).map(|v| v.split(',').filter(|s| !s.is_empty()).map(str::to_owned).collect::<Vec<_>>());
         c.mod_order = list("mod_order").unwrap_or_default();
-        c.mods_on = list("mods_on").unwrap_or_else(|| if own.get("pc_icons").is_some_and(|v| v == "0") { Vec::new() } else { vec![MIGRATED.into()] });
+        c.mods_on = list("mods_on").unwrap_or_else(|| match own.get("pc_icons").map(String::as_str) {
+            // The old PC icons switch carries over to its mod; a fresh file gets the shipped set.
+            Some("0") => Vec::new(),
+            Some(_) => vec![MIGRATED.into()],
+            None => DEFAULT_ON.map(String::from).to_vec(),
+        });
         c.fps_hud = menu.get("fps_stats").map_or(c.fps_hud, |v| v == "1");
         // The picture: the engine's file, which F1 writes too.
         let get = |k: &str| engine.get(k).map(String::as_str);
@@ -189,6 +200,9 @@ impl Choices {
         if let Some(kind) = get("DARNER_MENU_FG_TYPE") {
             // (Another kind picked in F1, DLSS's or FSR 3: no PC upscaler of ours.)
             c.fsr = if kind == "fsr4" { get(UPSCALE).and_then(|m| PROFILES.iter().position(|(k, _)| *k == m)).filter(|at| *at != 0).unwrap_or(1) } else { 0 };
+            if kind != "fsr4" {
+                c.fg_kind = kind.to_owned();
+            }
         }
         if let Some(n) = get("DARNER_MENU_FRAMEGEN") {
             c.framegen = n.parse::<u32>().is_ok_and(|n| n >= 1);
@@ -241,12 +255,16 @@ impl Choices {
     pub(super) fn engine(&self, old: &str) -> String {
         let pc_fsr = self.fsr != 0;
         let mut text = with_line(old, "DARNER_MENU_RES", OUTPUTS[self.output.min(OUTPUTS.len() - 1)].0);
-        // FSR 4's kind is what turns the PC upscaler on in this engine. Off, another kind
-        // picked in F1 (DLSS's, FSR 3's) is left as it is.
-        let kind = lines(old).get("DARNER_MENU_FG_TYPE").cloned().filter(|k| !pc_fsr && k != "fsr4");
+        // FSR 4's kind is what turns the PC upscaler on in this engine. Off, the kind chosen
+        // here (`fg_kind`), else another picked in F1 (DLSS's, FSR 3's), is left as it is.
+        let kept = (!self.fg_kind.is_empty()).then(|| self.fg_kind.clone()).or_else(|| lines(old).get("DARNER_MENU_FG_TYPE").cloned());
+        let kind = kept.filter(|k| !pc_fsr && k != "fsr4");
         text = with_line(&text, "DARNER_MENU_FG_TYPE", if pc_fsr { "fsr4" } else { kind.as_deref().unwrap_or("auto") });
+        // DLSS's and FSR 3's frame generation run without the PC upscaler; the engine itself
+        // leaves them off where NVIDIA's files (or the DLSS upscaling FSR 3 rides on) are missing.
+        let fg_runs = pc_fsr || matches!(kind.as_deref(), Some("dlss" | "fsr"));
         text = with_line(&text, UPSCALE, PROFILES[self.fsr.min(PROFILES.len() - 1)].0);
-        text = with_line(&text, "DARNER_MENU_FRAMEGEN", if self.framegen && pc_fsr { "2" } else { "0" });
+        text = with_line(&text, "DARNER_MENU_FRAMEGEN", if self.framegen && fg_runs { "2" } else { "0" });
         text = with_line(&text, "DARNER_MENU_FPS", &fps_of(&self.cap).to_string());
         text = with_line(&text, "DARNER_MENU_CONSOLE", if self.series_s { "series-s" } else { "series-x" });
         let rt = match (self.ray_tracing, self.hardware_rt) {
@@ -410,6 +428,7 @@ mod tests {
         // The old PC icons switch carries over to its mod; other mods start off.
         assert!(Choices::read("pc_icons=0", "", "").mods_on.is_empty());
         assert_eq!(Choices::read("pc_icons=1", "", "").mods_on, ["pc-icons-v3"]);
+        assert_eq!(Choices::read("", "", "").mods_on, DEFAULT_ON);
         assert_eq!((Choices::read("mouse_sens=1.0", "", "").mouse_sens, Choices::read("mouse_sens=9", "", "").mouse_sens, Choices::read("mouse_sens=junk", "", "").mouse_sens), (3, 11, 3));
         // Caps to the engine's frames a second and back.
         assert_eq!((fps_of("33.333"), fps_of("25.000"), fps_of("16.667"), fps_of("0.000")), (30, 40, 60, 1000));

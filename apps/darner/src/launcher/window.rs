@@ -36,7 +36,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 use super::choices::{CAPS, Choices, OUTPUTS, PROFILES, extra, profile_label};
 use super::mods::{ModList, Part, Row, Status};
-use super::setup::{self, Display};
+use super::setup::{self, Display, Gpu};
 use super::{
     BUSY, CANCELLED_CODE, CacheHealth, Job, Progress, TITLE, cancel, fmt_num, here, home, keep, kept, probe_cache, start, wide,
 };
@@ -299,6 +299,10 @@ enum Phase {
 #[derive(Clone, Debug)]
 struct Setup {
     display: Display,
+    /// The video card's make, which the fresh picture follows too.
+    gpu: Gpu,
+    /// NVIDIA's files for DLSS are found (else the setup says to fetch them, on an NVIDIA card).
+    dlss: bool,
     /// No settings file yet: the picture was picked for the monitor. Else it is the user's own.
     fresh: bool,
     /// How many copies of the game were found.
@@ -982,6 +986,16 @@ fn draw_inspector(c: &Canvas, s: &State, active_idx: Option<usize>) {
         && s.tab == Tab::Graphics
     {
         meta.push(("MONITOR", format!("{} x {} at {} Hz", setup.display.width, setup.display.height, setup.display.hz), INK));
+        let card = match setup.gpu {
+            Gpu::Rdna4 => "AMD RDNA 4: FSR 4 upscaling and frame generation",
+            Gpu::OlderAmd => "AMD: FSR 3 frame generation (FSR 4 needs RDNA 4)",
+            Gpu::Nvidia if setup.dlss => "NVIDIA: DLSS upscaling and frame generation",
+            Gpu::Nvidia => "NVIDIA: DLSS needs Get-NVIDIA-DLSS.cmd (the game's own picture until then)",
+            Gpu::Other => "Not recognised: the standard picture",
+        };
+        if setup.fresh {
+            meta.push(("VIDEO CARD", card.into(), INK));
+        }
         meta.push(("PICKED BY", if setup.fresh { "The setup, for this monitor".into() } else { "You: your settings are kept".into() }, if setup.fresh { PINK } else { TEAL }));
     }
 
@@ -1602,6 +1616,7 @@ fn draw_bottom_bar(c: &Canvas, s: &State) {
             let (detail, detail_col): (String, u32) = if let Some(setup) = &s.setup {
                 let text = match (s.tab, setup.phase) {
                     (Tab::SetupGame, _) => "Step 1 of 3: the game's place. Esc closes the setup.".to_owned(),
+                    (Tab::Graphics, _) if setup.fresh && setup.gpu == Gpu::Nvidia && !setup.dlss => "Step 2 of 3: NVIDIA card found: DLSS needs Get-NVIDIA-DLSS.cmd (run it once, then DLSS turns on by itself). Esc goes back.".to_owned(),
                     (Tab::Graphics, _) if setup.fresh => format!("Step 2 of 3: the picture, picked for your {} x {} monitor at {} Hz. Esc goes back.", setup.display.width, setup.display.height, setup.display.hz),
                     (Tab::Graphics, _) => "Step 2 of 3: the picture. Your saved settings were found and are kept. Esc goes back.".to_owned(),
                     (_, Phase::Ready) => "Step 3 of 3: INSTALL puts everything in place. Esc goes back.".to_owned(),
@@ -2110,9 +2125,9 @@ fn new_setup(c: &mut Choices) -> Setup {
     {
         c.exe = first.to_string_lossy().into_owned();
     }
-    let display = setup::display();
-    *c = setup::with_defaults(c.clone(), display, fresh);
-    Setup { display, fresh, found: found.len(), tasks: std::array::from_fn(|_| Task::Pending), phase: Phase::Ready, installed: None }
+    let (display, gpu) = (setup::display(), setup::gpu());
+    *c = setup::with_defaults(c.clone(), display, gpu, fresh);
+    Setup { display, gpu, dlss: setup::has_dlss(&here()), fresh, found: found.len(), tasks: std::array::from_fn(|_| Task::Pending), phase: Phase::Ready, installed: None }
 }
 
 /// Shows the setup again (Game & Tools).
@@ -2954,7 +2969,7 @@ mod tests {
 
         // The setup: its pages, a fresh install and a kept one, running and finished.
         let display = Display { width: 2560, height: 1440, hz: 165 };
-        let setup = |fresh: bool| Setup { display, fresh, found: 1, tasks: std::array::from_fn(|_| Task::Pending), phase: Phase::Ready, installed: None };
+        let setup = |fresh: bool| Setup { display, gpu: Gpu::Other, dlss: false, fresh, found: 1, tasks: std::array::from_fn(|_| Task::Pending), phase: Phase::Ready, installed: None };
         let page = |tab: Tab, c: &Choices, u: Setup| {
             let mut s = state(tab, c);
             s.setup = Some(u);

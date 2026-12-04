@@ -795,6 +795,11 @@ fn streamline_dir(here: &Path) -> Option<PathBuf> {
     named.into_iter().chain(ours).chain(beside).find(|d| has_streamline(d))
 }
 
+/// Whether NVIDIA's files for DLSS are found (the launcher setup's check).
+pub(crate) fn has_nvidia_files(here: &Path) -> bool {
+    streamline_dir(here).is_some()
+}
+
 /// Where `darner get-fsr` puts AMD's files.
 fn amd_home() -> Result<PathBuf> {
     Ok(home()?.join("fidelityfx-2.4.0"))

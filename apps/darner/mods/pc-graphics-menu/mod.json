@@ -1,0 +1,243 @@
+{
+ "format": 1,
+ "id": "pc-graphics-menu",
+ "name": "PC graphics tab in Settings (experimental)",
+ "version": "0.2.0",
+ "category": "PC Controls",
+ "description": "Pause menu > Settings: a GRAPHIC tab with the game's own PC graphics rows (quality levels, FSR quality, target FPS, preset...), which the console build hides. They change the same system settings the game applies itself. Labels borrow the game's existing texts, so some are approximate and a few rows have none. Experimental.",
+ "image_patches": [
+  {
+   "rva": 65231924,
+   "before_hex": "30f7a905",
+   "data_hex": "fc3ce202"
+  },
+  {
+   "rva": 65232036,
+   "before_hex": "c0f6a905",
+   "data_hex": "8c3ce202"
+  },
+  {
+   "rva": 113613092,
+   "before_hex": "76de9668",
+   "data_hex": "0807c562"
+  },
+  {
+   "rva": 65231689,
+   "before_hex": "1bf8a905",
+   "data_hex": "133ee202"
+  },
+  {
+   "rva": 65231844,
+   "before_hex": "80f7a905",
+   "data_hex": "783de202"
+  },
+  {
+   "rva": 65231394,
+   "before_hex": "42f9a905",
+   "data_hex": "6a3fe202"
+  },
+  {
+   "rva": 65231556,
+   "before_hex": "a0f8a905",
+   "data_hex": "c83ee202"
+  },
+  {
+   "rva": 113613184,
+   "before_hex": "a6e56118",
+   "data_hex": "623e3055"
+  },
+  {
+   "rva": 65228628,
+   "before_hex": "1004aa05",
+   "data_hex": "584ae202"
+  },
+  {
+   "rva": 65231202,
+   "before_hex": "02faa905",
+   "data_hex": "4a40e202"
+  },
+  {
+   "rva": 113613240,
+   "before_hex": "b13e1689",
+   "data_hex": "945b76d5"
+  },
+  {
+   "rva": 65230875,
+   "before_hex": "48fba905",
+   "data_hex": "c841e202"
+  },
+  {
+   "rva": 65231058,
+   "before_hex": "92faa905",
+   "data_hex": "1241e202"
+  },
+  {
+   "rva": 113613272,
+   "before_hex": "cfdf250b",
+   "data_hex": "7e602f5c"
+  },
+  {
+   "rva": 65230754,
+   "before_hex": "c2fba905",
+   "data_hex": "6642e202"
+  },
+  {
+   "rva": 113613332,
+   "before_hex": "7f588b58",
+   "data_hex": "a113d71e"
+  },
+  {
+   "rva": 113613340,
+   "before_hex": "8e41341c",
+   "data_hex": "232d3b2f"
+  },
+  {
+   "rva": 65230421,
+   "before_hex": "0efda905",
+   "data_hex": "de43e202"
+  },
+  {
+   "rva": 65230610,
+   "before_hex": "52fca905",
+   "data_hex": "2243e202"
+  },
+  {
+   "rva": 113613376,
+   "before_hex": "5cc67f72",
+   "data_hex": "da0ba4b1"
+  },
+  {
+   "rva": 65230322,
+   "before_hex": "72fda905",
+   "data_hex": "6a44e202"
+  },
+  {
+   "rva": 113613416,
+   "before_hex": "4e998c3e",
+   "data_hex": "83b43051"
+  },
+  {
+   "rva": 65230178,
+   "before_hex": "02fea905",
+   "data_hex": "2245e202"
+  },
+  {
+   "rva": 113613456,
+   "before_hex": "4755d43f",
+   "data_hex": "9dae1208"
+  },
+  {
+   "rva": 65230034,
+   "before_hex": "92fea905",
+   "data_hex": "da45e202"
+  },
+  {
+   "rva": 113613496,
+   "before_hex": "69a2cb82",
+   "data_hex": "945b76d5"
+  },
+  {
+   "rva": 65229890,
+   "before_hex": "22ffa905",
+   "data_hex": "9246e202"
+  },
+  {
+   "rva": 113613536,
+   "before_hex": "6dda6bb9",
+   "data_hex": "cddff52d"
+  },
+  {
+   "rva": 65229746,
+   "before_hex": "b2ffa905",
+   "data_hex": "4a47e202"
+  },
+  {
+   "rva": 113613576,
+   "before_hex": "0f444b54",
+   "data_hex": "fe754009"
+  },
+  {
+   "rva": 65229602,
+   "before_hex": "4200aa05",
+   "data_hex": "0248e202"
+  },
+  {
+   "rva": 65229458,
+   "before_hex": "d200aa05",
+   "data_hex": "ba48e202"
+  },
+  {
+   "rva": 65229314,
+   "before_hex": "6201aa05",
+   "data_hex": "7249e202"
+  },
+  {
+   "rva": 65229170,
+   "before_hex": "f201aa05",
+   "data_hex": "2a4ae202"
+  },
+  {
+   "rva": 65229026,
+   "before_hex": "8202aa05",
+   "data_hex": "e24ae202"
+  },
+  {
+   "rva": 113613776,
+   "before_hex": "cc6af778",
+   "data_hex": "b1599024"
+  },
+  {
+   "rva": 65228882,
+   "before_hex": "1203aa05",
+   "data_hex": "9a4be202"
+  },
+  {
+   "rva": 65228738,
+   "before_hex": "a203aa05",
+   "data_hex": "524ce202"
+  },
+  {
+   "rva": 113613856,
+   "before_hex": "9f3b3dc4",
+   "data_hex": "8148884f"
+  }
+ ],
+ "options": [
+  {
+   "id": "tab",
+   "label": "Where the tab goes",
+   "default": "account",
+   "choices": [
+    {
+     "id": "account",
+     "label": "In place of ACCOUNT",
+     "patches": [],
+     "image_patches": [
+      {
+       "rva": 37377754,
+       "before_hex": "7527488d5424344889f141b8b324183641b9b8bcbb0bc7442420b3241836c70205d52659",
+       "data_hex": "9090488d5424344889f141b8d98e09bc41b918944b6bc7442420d546dfe4c7022dca627a"
+      }
+     ]
+    },
+    {
+     "id": "extra",
+     "label": "After ACCOUNT (ninth tab)",
+     "patches": [],
+     "image_patches": [
+      {
+       "rva": 90174084,
+       "before_hex": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+       "data_hex": "488d5424304889f141b8d98e09bc41b918944b6bc7442420d546dfe4c7022dca627ae8e564dafc4883c4585f5ec3"
+      },
+      {
+       "rva": 37377795,
+       "before_hex": "904883c458",
+       "data_hex": "e97c9b2503"
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

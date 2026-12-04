@@ -34,8 +34,7 @@ static ASKS: Mutex<Vec<Ask>> = Mutex::new(Vec::new());
 static OPENINGS: AtomicU32 = AtomicU32::new(0);
 static OPENED_AT: Mutex<Option<std::time::Instant>> = Mutex::new(None);
 
-/// Whether Esc opens this menu (`DARNER_ESC_MENU=1`; off by default until
-/// checked in game).
+/// Whether Esc opens this menu (on by default; `DARNER_ESC_MENU=0` turns it off).
 pub fn enabled() -> bool {
     super::enabled()
 }

@@ -273,7 +273,41 @@ fn water_light_left_out(shaders: &[Arc<Shader>]) -> bool {
         && shaders.iter().any(|s| WATER_LIGHT.contains(&s.hash.as_str()))
 }
 
+/// The two meshlet culls an RDNA 4 card loses the device in
+/// (`CS_BatchCullPreSkinnedMeshlets_Prev` and `CS_BatchCullMeshlets_Prev`).
+const RDNA4_CULLS: [&str; 2] = ["0452fc2d2e2fc4c3", "fc5e66f8f873d3bb"];
+
+/// PCI device ids of RDNA 4 cards: Navi 48 (RX 9070 XT, RX 9070) and Navi 44 (RX 9060 XT).
+const RDNA4: [u32; 3] = [0x7550, 0x7551, 0x7590];
+
+/// Whether [`RDNA4_CULLS`] are left out: on an RDNA 4 card unless `DARNER_RDNA4_CULL_SKIP=0`,
+/// on any card with `=1`. From nazesaria/VIctory 3b80921 (via PastiiJay/klbf-lab 7837a7d and
+/// ByBogdy/victory-bogdy): on an RX 9070 XT the device was lost ~170 s into the opening cutscene
+/// in ~30 % of runs, at an indirect dispatch of one of these two programs; left out, 64 runs in a
+/// row lost nothing and the scene drew whole (the meshlets they would cull are drawn instead).
+fn rdna4_culls_left_out() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = rdna4_cull_skip(std::env::var("DARNER_RDNA4_CULL_SKIP").ok().as_deref(), crate::host::adapter_ids());
+        if on {
+            tracing::info!(programs = ?RDNA4_CULLS, "the meshlet culls an RDNA 4 card loses the device in are left out (DARNER_RDNA4_CULL_SKIP=0 keeps them)");
+        }
+        on
+    })
+}
+
+fn rdna4_cull_skip(asked: Option<&str>, adapter: Option<(u32, u32)>) -> bool {
+    match asked.map(str::trim) {
+        Some("0") => false,
+        Some("1") => true,
+        _ => adapter.is_some_and(|(vendor, device)| vendor == 0x1002 && RDNA4.contains(&device)),
+    }
+}
+
 fn left_out(shaders: &[Arc<Shader>], dead_rt: DeadRtPolicy) -> Option<&'static str> {
+    if shaders.iter().any(|s| RDNA4_CULLS.contains(&s.hash.as_str())) && rdna4_culls_left_out() {
+        return Some("a meshlet cull an RDNA 4 card loses the device in (DARNER_RDNA4_CULL_SKIP=0 keeps it)");
+    }
     if !leave_out().is_empty() && shaders.iter().any(|s| leave_out().contains(&s.hash)) {
         return Some("named in DARNER_LEAVE_OUT, left out");
     }

@@ -1139,7 +1139,8 @@ pub(crate) fn page_written(at: usize, len: usize) {
 
 /// Recent title memory mappings, unmaps and writes, shared by all view heaps.
 static REMAPPED: Mutex<RemapQueue> = Mutex::new(RemapQueue::new());
-const REMAP_LIMIT: usize = 1 << 15;
+// 1 << 18 from ToLIManl/VIctory-Hydra (Stage 18): 8x fewer remap-history evictions, no stuck blurry mips.
+const REMAP_LIMIT: usize = 1 << 18;
 
 struct RemapQueue {
     ranges: VecDeque<(u64, (u64, u64))>,

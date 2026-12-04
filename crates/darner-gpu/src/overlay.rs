@@ -18,9 +18,10 @@ pub(crate) mod ui;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 /// Whether the overlay is there at all: only the ESC menu lives in it on this engine.
+/// On by default since it was checked in game; `DARNER_ESC_MENU=0` gives back the game's own pause menu.
 pub(crate) fn enabled() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("DARNER_ESC_MENU").is_some_and(|v| v == "1"))
+    *ON.get_or_init(|| !std::env::var_os("DARNER_ESC_MENU").is_some_and(|v| v == "0"))
 }
 
 /// The menu is open (and has the input).

@@ -1,0 +1,52 @@
+{
+ "format": 1,
+ "id": "pc-menus",
+ "name": "PC menus (keyboard controls page)",
+ "version": "1.0.0",
+ "category": "PC Controls",
+ "description": "Settings > Control Scheme: the controller picture gives way to the keyboard and mouse ReVIctory draws there (Belobug PC keys). Needs a ReVIctory build with PC menus.",
+ "patches": [
+  {
+   "file": "data.rpf",
+   "size": 481544304,
+   "offset": 302397482,
+   "before_sha256": "e24e2a76c0ff19a9a79cc7fc25f2a633470aa931e83c5b1d90ec8ecdefa32c56",
+   "data_base64": "BlA="
+  },
+  {
+   "file": "data.rpf",
+   "size": 481544304,
+   "offset": 302397896,
+   "before_sha256": "07dbe33f85c33ce8ef74470b10f296805e081d301c24aa2f71e78f0e4a9a7508",
+   "data_base64": "tkiyQg=="
+  },
+  {
+   "file": "data.rpf",
+   "size": 481544304,
+   "offset": 302412025,
+   "before_sha256": "09401b1d567df79f9b62492849658e210c875a986f7dffb2ccb2bf6ba624719e",
+   "data_base64": "RCA="
+  },
+  {
+   "file": "data.rpf",
+   "size": 481544304,
+   "offset": 302412422,
+   "before_sha256": "230a1161e26e13d679d1b6b356cbaf126f2e8bf7a0c7654572bf210521e97b08",
+   "data_base64": "/iFEww=="
+  },
+  {
+   "file": "data.rpf",
+   "size": 481544304,
+   "offset": 302501725,
+   "before_sha256": "126ef99fd36df9d616f5b2b0cdeec85fce581a9ed39485ef7b1600bd215a0cc6",
+   "data_base64": "RqA="
+  },
+  {
+   "file": "data.rpf",
+   "size": 481544304,
+   "offset": 302503231,
+   "before_sha256": "035bf83aba763472dff11e00250483cdb5d4265ca844d82a667a7dae689eeade",
+   "data_base64": "h08+JA=="
+  }
+ ]
+}

@@ -129,14 +129,80 @@ pub(super) fn defaults_for(d: Display) -> (usize, usize, bool) {
     (output, fsr, d.hz >= 100)
 }
 
+/// The video card's make, for the upscaler and frame generation it can run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Gpu {
+    /// AMD RDNA 4: FSR 4 (upscaler and frame generation).
+    Rdna4,
+    /// Any other AMD card: no FSR 4, so FSR 3 frame generation.
+    OlderAmd,
+    /// NVIDIA: DLSS (upscaler and frame generation), from NVIDIA's own files.
+    Nvidia,
+    /// Anything else, or not found: today's defaults.
+    Other,
+}
+
+/// RDNA 4's PCI device ids (RX 9070 XT, 9070, 9060 family): as `darner-gpu`'s `RDNA4`, which
+/// this program does not link.
+const RDNA4: [u32; 3] = [0x7550, 0x7551, 0x7590];
+
+/// The make of a card by its PCI vendor and device ids.
+pub(super) fn gpu_of(vendor: u32, device: u32) -> Gpu {
+    match vendor {
+        0x1002 if RDNA4.contains(&device) => Gpu::Rdna4,
+        0x1002 => Gpu::OlderAmd,
+        0x10DE => Gpu::Nvidia,
+        _ => Gpu::Other,
+    }
+}
+
+/// The main video card: the DXGI adapter with the most dedicated memory (a laptop's iGPU and
+/// Microsoft's software adapter come last). `Gpu::Other` when DXGI does not answer.
+pub(super) fn gpu() -> Gpu {
+    use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1};
+    // SAFETY: plain DXGI queries; the factory and adapters are released on drop.
+    let best = unsafe {
+        let Ok(factory) = CreateDXGIFactory1::<IDXGIFactory1>() else { return Gpu::Other };
+        (0..).map_while(|i| factory.EnumAdapters1(i).ok()).filter_map(|a| a.GetDesc1().ok()).max_by_key(|d| d.DedicatedVideoMemory)
+    };
+    best.map_or(Gpu::Other, |d| gpu_of(d.VendorId, d.DeviceId))
+}
+
+/// What a card changes of the monitor's picture on a fresh install: the PC upscaler profile
+/// (0: none of ours) and the frame generation kind. RDNA 4 keeps FSR 4 (profile and kind as
+/// `defaults_for` and `Choices::default` have them: `None`). FSR 4 does not run on other
+/// cards, so they take no upscaler of ours: older AMD FSR 3 frame generation, NVIDIA DLSS's
+/// upscaler (the engine's own default mode) and frame generation.
+fn gpu_picture(gpu: Gpu) -> Option<(usize, &'static str)> {
+    match gpu {
+        Gpu::OlderAmd => Some((0, "fsr")),
+        Gpu::Nvidia => Some((0, "dlss")),
+        Gpu::Rdna4 | Gpu::Other => None,
+    }
+}
+
 /// `c` for a setup: on a fresh install (no settings file of the engine's) the picture is the
-/// monitor's defaults; with a settings file NOTHING of the picture is touched.
-pub(super) fn with_defaults(mut c: Choices, d: Display, fresh: bool) -> Choices {
+/// monitor's defaults and the card's; with a settings file NOTHING of the picture is touched.
+pub(super) fn with_defaults(mut c: Choices, d: Display, gpu: Gpu, fresh: bool) -> Choices {
     if fresh {
         (c.output, c.fsr, c.framegen) = defaults_for(d);
+        if let Some((fsr, kind)) = gpu_picture(gpu) {
+            (c.fsr, c.fg_kind) = (fsr, kind.to_owned());
+        }
+        // FSR 3 frame generation only runs on the DLSS upscaling path (NVIDIA files), so an
+        // older AMD card would show it on without it running: off until the user turns it on.
+        if matches!(gpu, Gpu::OlderAmd) {
+            c.framegen = false;
+        }
         c.borderless = true;
     }
     c
+}
+
+/// Whether NVIDIA's files for DLSS are found (`Get-NVIDIA-DLSS.cmd` fetches them; this program
+/// never downloads). Without them the engine starts with the game's own picture.
+pub(super) fn has_dlss(here: &Path) -> bool {
+    crate::play::has_nvidia_files(here)
 }
 
 /// This program beside the game: `Ok(None)` when it is there already, else the copy made
@@ -244,12 +310,40 @@ mod tests {
         assert_eq!(defaults_for(d(3440, 1440, 60)), (1, 1, false));
         assert_eq!(defaults_for(d(1920, 1080, 60)), (0, 1, false));
         // A fresh install takes them.
-        let fresh = with_defaults(Choices::default(), d(3840, 2160, 60), true);
+        let fresh = with_defaults(Choices::default(), d(3840, 2160, 60), Gpu::Other, true);
         assert_eq!((fresh.output, fresh.fsr, fresh.framegen), (2, 3, false));
         // The user's own choices (a settings file exists) are never touched, whatever the monitor.
         let own = Choices { output: 1, fsr: 2, framegen: true, borderless: false, ..Choices::default() };
-        assert_eq!(with_defaults(own.clone(), d(3840, 2160, 60), false), own);
-        assert_eq!(with_defaults(own.clone(), d(1280, 720, 30), false), own);
+        for gpu in [Gpu::Rdna4, Gpu::OlderAmd, Gpu::Nvidia, Gpu::Other] {
+            assert_eq!(with_defaults(own.clone(), d(3840, 2160, 60), gpu, false), own);
+            assert_eq!(with_defaults(own.clone(), d(1280, 720, 30), gpu, false), own);
+        }
+    }
+
+    #[test]
+    fn the_card_picks_the_upscaler_and_frame_generation_on_a_fresh_install() {
+        let d = Display { width: 2560, height: 1440, hz: 165 };
+        assert_eq!((gpu_of(0x1002, 0x7550), gpu_of(0x1002, 0x7551), gpu_of(0x1002, 0x7590)), (Gpu::Rdna4, Gpu::Rdna4, Gpu::Rdna4));
+        assert_eq!((gpu_of(0x1002, 0x744C), gpu_of(0x10DE, 0x2705), gpu_of(0x8086, 0x56A0), gpu_of(0, 0)), (Gpu::OlderAmd, Gpu::Nvidia, Gpu::Other, Gpu::Other));
+        // RDNA 4 and unknown cards: today's FSR 4 defaults.
+        for gpu in [Gpu::Rdna4, Gpu::Other] {
+            let c = with_defaults(Choices::default(), d, gpu, true);
+            assert_eq!((c.fsr, c.fg_kind.as_str(), c.framegen), (1, "", true));
+            let e = super::super::choices::lines(&c.engine(""));
+            assert_eq!((e["DARNER_MENU_FG_TYPE"].as_str(), e["DARNER_MENU_PC_UPSCALE"].as_str(), e["DARNER_MENU_FRAMEGEN"].as_str()), ("fsr4", "quality", "2"));
+        }
+        // Older AMD: no FSR 4 upscaler, FSR 3 frame generation (off: it needs the DLSS path). NVIDIA: DLSS's.
+        for (gpu, kind, fg, file) in [(Gpu::OlderAmd, "fsr", false, "0"), (Gpu::Nvidia, "dlss", true, "2")] {
+            let c = with_defaults(Choices::default(), d, gpu, true);
+            assert_eq!((c.fsr, c.fg_kind.as_str(), c.framegen), (0, kind, fg));
+            let e = super::super::choices::lines(&c.engine(""));
+            assert_eq!((e["DARNER_MENU_FG_TYPE"].as_str(), e["DARNER_MENU_FRAMEGEN"].as_str()), (kind, file));
+            assert!(!c.settings().contains_key("DARNER_DLSS_MODE"));
+            // And what the file says reads back as the same picture.
+            assert_eq!(Choices::read("", "", &c.engine("")), c);
+        }
+        // Frame generation stays off on a slow monitor.
+        assert!(!with_defaults(Choices::default(), Display { hz: 60, ..d }, Gpu::Nvidia, true).framegen);
     }
 
     #[test]

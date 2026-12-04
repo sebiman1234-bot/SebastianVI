@@ -39,6 +39,7 @@ pub mod prepare;
 pub(crate) mod publish;
 pub mod resolve;
 pub mod scenes;
+pub mod submit_merge;
 #[cfg(all(windows, feature = "diagnostics"))]
 mod profile;
 // (Built for the tests in every build: its counting and naming are checked

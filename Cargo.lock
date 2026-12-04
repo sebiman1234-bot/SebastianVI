@@ -207,7 +207,7 @@ dependencies = [
 
 [[package]]
 name = "darner"
-version = "0.1.0"
+version = "1.1.0"
 dependencies = [
  "anyhow",
  "blake3",
@@ -223,12 +223,14 @@ dependencies = [
  "tempfile",
  "tracing",
  "walkdir",
+ "windows",
  "windows-sys",
+ "zlib-rs",
 ]
 
 [[package]]
 name = "darner-core"
-version = "0.1.0"
+version = "1.1.0"
 dependencies = [
  "anyhow",
  "serde",
@@ -240,11 +242,11 @@ dependencies = [
 
 [[package]]
 name = "darner-formats"
-version = "0.1.0"
+version = "1.1.0"
 
 [[package]]
 name = "darner-game"
-version = "0.1.0"
+version = "1.1.0"
 dependencies = [
  "darner-core",
  "darner-formats",
@@ -258,7 +260,7 @@ dependencies = [
 
 [[package]]
 name = "darner-gpu"
-version = "0.1.0"
+version = "1.1.0"
 dependencies = [
  "anyhow",
  "blake3",
@@ -277,7 +279,7 @@ dependencies = [
 
 [[package]]
 name = "darner-hle"
-version = "0.1.0"
+version = "1.1.0"
 dependencies = [
  "darner-core",
  "darner-formats",
@@ -297,7 +299,7 @@ dependencies = [
 
 [[package]]
 name = "darner-loader"
-version = "0.1.0"
+version = "1.1.0"
 dependencies = [
  "anyhow",
  "blake3",
@@ -311,7 +313,7 @@ dependencies = [
 
 [[package]]
 name = "darner-pe"
-version = "0.1.0"
+version = "1.1.0"
 dependencies = [
  "object",
  "thiserror",
@@ -319,7 +321,7 @@ dependencies = [
 
 [[package]]
 name = "darner-pipeline"
-version = "0.1.0"
+version = "1.1.0"
 dependencies = [
  "anyhow",
  "blake3",
@@ -330,7 +332,7 @@ dependencies = [
 
 [[package]]
 name = "darner-shader"
-version = "0.1.0"
+version = "1.1.0"
 dependencies = [
  "blake3",
  "thiserror",
@@ -341,7 +343,7 @@ dependencies = [
 
 [[package]]
 name = "darner-simd"
-version = "0.1.0"
+version = "1.1.0"
 dependencies = [
  "tracing",
 ]
@@ -1172,7 +1174,7 @@ checksum = "8c3b93199df0ab874cdf0c6a94f0a0dc3423fe41f1cafb62b8bd7b1deb277aef"
 
 [[package]]
 name = "xtask"
-version = "0.1.0"
+version = "1.1.0"
 dependencies = [
  "anyhow",
  "clap",

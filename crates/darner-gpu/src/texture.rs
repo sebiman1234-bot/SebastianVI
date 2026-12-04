@@ -2668,6 +2668,13 @@ impl Staging {
         (self.memory as usize, self.read)
     }
 
+    /// Whether this staging texture is upload-once (skips write-watch queries).
+    /// (From VIctory-Hydra, GPL-3.0, for `crate::watch::guard_ahead`.)
+    #[inline]
+    pub(crate) fn is_once(&self) -> bool {
+        self.once.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     /// The title's level and the array slice of the staging buffer's part
     /// `i`.
     fn part(&self, i: usize) -> (u32, u32) {

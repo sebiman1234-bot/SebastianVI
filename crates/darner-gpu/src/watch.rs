@@ -4485,17 +4485,30 @@ fn guard(start: usize, end: usize) -> Option<Vec<usize>> {
         return None;
     }
     install();
+    let (g, written) = guard_locked(guards_timed(), first, last);
+    drop(g);
+    Some(written)
+}
+
+/// [`guard`] of the blocks `[first, last)`, known to be view memory, with the guards' lock `g` held
+/// on entry; the lock (let go and taken anew where [`guard`] lets it go) is handed back with the
+/// blocks written. Its callers hold the range ([`Asking`], [`Askings`]). Split from [`guard`] for
+/// [`guard_ahead`] (foxhound PR #80, Grein; as VIctory-Hydra splits it).
+fn guard_locked(
+    mut g: std::sync::MutexGuard<'static, Guards>,
+    first: usize,
+    last: usize,
+) -> (std::sync::MutexGuard<'static, Guards>, Vec<usize>) {
     // The holes that an ordinary commit may have filled, with no word of the
     // runtime's. Windows is asked with the lock not held (the range is, no
     // other thread asks about it: `ASKING`); what the runtime tells meanwhile
     // takes the block out of the set, and it is looked at as any other.
-    let mut g = guards_timed();
     if clean_or_held(&g, first, last) && !unsettled(first, last) {
         if !BESIDE.any(first, last) {
             // Nothing written, mapped or new since the range was last taken.
             #[cfg(feature = "diagnostics")]
             tally(3, 1);
-            return Some(Vec::new());
+            return (g, Vec::new());
         }
         // Every block in the range is already guarded+clean or a known
         // placeholder hole; only blocks written beside the guards (e.g.
@@ -4512,13 +4525,12 @@ fn guard(start: usize, end: usize) -> Option<Vec<usize>> {
                 written.push(block);
             }
         }
-        drop(g);
         #[cfg(feature = "diagnostics")]
         {
             tally(3, 1);
             crate::faultbook::note(crate::faultbook::What::Asked, first, last, written.len() as u64);
         }
-        return Some(written);
+        return (g, written);
     }
     let unsure: Vec<_> = g.absent.range(first..last).filter(|block| !g.held.contains(*block)).collect();
     let mut came: Vec<(usize, bool)> = Vec::new();
@@ -4614,10 +4626,96 @@ fn guard(start: usize, end: usize) -> Option<Vec<usize>> {
         let soft = get_soft(&mut soft_cache, first, last);
         protect(&mut g, from, to, soft);
     }
-    drop(g);
     #[cfg(feature = "diagnostics")]
     crate::faultbook::note(crate::faultbook::What::Asked, first, last, written.len() as u64);
-    Some(written)
+    (g, written)
+}
+
+/// Whether a submission guards the view memory its lists refresh in one go, on its own thread,
+/// after its one asking ([`guard_ahead`]). Ported from VIctory-Hydra `VICTORY_GUARD_BATCH`
+/// (GPL-3.0); here `DARNER_GUARD_BATCH=1`, off by default: each refresh guards its own range.
+pub(crate) fn guard_batch() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("DARNER_GUARD_BATCH").is_some_and(|v| v != "0"))
+}
+
+/// For the ranges `(start, end)` a submission refreshes of copies of view memory: what [`writes`]
+/// would guard range by range ([`guard`]) is guarded here, all of it on this thread, its written
+/// pages noted in the journal and published ([`publish_range`]), as each [`writes`] of it would do.
+/// The refreshes then find those ranges published ([`published`]) and read the journal without a
+/// lock; a block written after this (a fault, our own write, a remap) is not published, and its
+/// range is guarded by its own [`writes`] as before.
+///
+/// Why: the world's refreshes guarded some 156 view ranges a frame on the submitting thread and the
+/// threads beside it, each in rounds of the guards' lock and one more to publish, the threads mostly
+/// waiting for each other there: 20 ms of guarding and 5 of publishing a frame, all threads summed;
+/// batched, 7 and 1, and the frame 51.7 ms where it was 49.9 (RTX 4070, Ryzen 5 5600X, Series S,
+/// 2026-11-30). From foxhound PR #80 (Grein, GPL-3.0), here with what [`guard`] and [`writes`] do
+/// first in this tree: the heap hooks' writes told, memory whose owner tells its writes left out.
+/// (Also left out here: blocks the card owns, which [`guard`] first makes readable again.)
+///
+/// Nothing is seen later than before: each range is guarded as [`guard`] guards it, with the range
+/// held ([`Askings`]) until its pages are noted and published, as [`writes`] holds it.
+pub(crate) fn guard_ahead(ranges: &[(usize, usize)]) {
+    static ASK: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if !guard_batch() || !light() || *ASK.get_or_init(|| std::env::var_os("DARNER_GUARD_ASK").is_some_and(|v| v == "1")) {
+        return;
+    }
+    // Tell heap-hook writes and snapshot owned ranges ONCE per submission instead of per range.
+    crate::heap_hooks::tell_watch();
+    let owned_ranges = owned_snapshot();
+    let mut pieces: Vec<(usize, usize)> = ranges
+        .iter()
+        .filter(|r| r.0 < r.1 && !published_after_tell(r.0, r.1))
+        .map(|&(start, end)| (start / PAGE, end.div_ceil(PAGE)))
+        .filter(|&(first, last)| !owned_in(&owned_ranges, first, last) && !crate::gpu_owned::any_in(first, last))
+        .collect();
+    {
+        // What the kernel answered stands in the journal.
+        let j = journal();
+        pieces.retain(|&(first, last)| !ahead_contains(&j.ahead, first, last));
+    }
+    if pieces.is_empty() {
+        return;
+    }
+    // As [`writes`]: a lazy view is none to Windows yet.
+    if soft().is_none() {
+        for &(first, last) in &pieces {
+            materialize(first * PAGE, (last - first) * PAGE);
+        }
+    }
+    install();
+    {
+        // View memory by the guards' own notes, as [`guard`] knows it; the rest is left to `writes`.
+        let g = guards_timed();
+        pieces.retain(|&(first, _)| PROTECTED.any(first, first + 1) || g.protected.contains(first) || g.absent.contains(first));
+    }
+    if pieces.is_empty() {
+        return;
+    }
+    let blocks = merged(pieces);
+    let _held = Askings::hold_or_all(blocks.clone());
+    let mut written = Vec::new();
+    let mut g = guards_timed();
+    for &(first, last) in &blocks {
+        let (back, w) = guard_locked(g, first, last);
+        g = back;
+        written.extend(w.into_iter().map(|page| (page, WHOLE)));
+    }
+    drop(g);
+    if !written.is_empty() {
+        map_title_writes(&written);
+        let mut j = journal_mut();
+        let now = next_asking();
+        for &(page, parts) in &written {
+            j.note(page, parts, now);
+        }
+    }
+    // As [`writes`] after guarding: what the guards made clean (or know to be holes) is known by
+    // its bits from now on (the ranges are still held).
+    for &(first, last) in &blocks {
+        publish_range(first, last);
+    }
 }
 
 /// Whether `[start, end)` is view memory. The title's views lie in

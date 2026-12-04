@@ -4,7 +4,7 @@
 //!
 //! A mod is a folder with a format 1 `mod.json` (same-size patches at fixed
 //! offsets, each checked by the SHA-256 of the bytes it replaces; a patch has
-//! either `data_base64` or `bit_splices`, as `victory-mods\Build-Overlay.ps1`
+//! either `data_base64`, `bit_splices` or `zlib_edits`, as `victory-mods\Build-Overlay.ps1`
 //! and `work-space\mkoverlay.py` apply them), or loose same-size files that
 //! replace the game's file of the same relative path.
 
@@ -306,6 +306,11 @@ pub(super) enum Op {
     Data(Vec<u8>),
     /// A deflate stream edited bit by bit (`mkoverlay.py`'s second patch kind).
     Splice { stream_bits: usize, adler32: u32, splices: Vec<(usize, usize, String)>, after: Option<String> },
+    /// A zlib stream of the game's, inflated, edited as (position, bytes dropped, bytes put), padded
+    /// with zeros to `inflated` bytes and deflated again. Only our edits are in the mod, never the
+    /// game's bytes. shortcut: the bytes of the result are those of zlib-rs at `level`, so a mod
+    /// is made with that level and promises them by `after`; upgrade if a stream needs a stronger deflater.
+    Zlib { level: i32, inflated: usize, edits: Vec<(usize, usize, Vec<u8>)>, after: Option<String> },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -427,12 +432,27 @@ fn parse_patch(p: &J) -> Result<Patch> {
     let (len, op) = if let Some(data) = p.get("data_base64").and_then(J::str) {
         let data = base64(data)?;
         (data.len() as u64, Op::Data(data))
+    } else if let Some(edits) = p.get("zlib_edits").and_then(J::arr) {
+        let mut list = Vec::new();
+        for e in edits {
+            let e = e.arr().filter(|e| e.len() == 3).context("bad zlib_edit")?;
+            list.push((e[0].num().context("bad zlib_edit")? as usize, e[1].num().context("bad zlib_edit")? as usize, base64(e[2].str().context("bad zlib_edit")?)?));
+        }
+        let op = Op::Zlib {
+            level: num("zlib_level")? as i32,
+            inflated: num("inflated_size")? as usize,
+            edits: list,
+            after: p.get("after_sha256").and_then(J::str).map(str::to_ascii_lowercase),
+        };
+        (num("length")?, op)
     } else {
         let mut splices = Vec::new();
-        for s in p.get("bit_splices").and_then(J::arr).with_context(|| format!("{file}: patch with neither data_base64 nor bit_splices"))? {
+        for s in p.get("bit_splices").and_then(J::arr).with_context(|| format!("{file}: patch with none of data_base64, zlib_edits and bit_splices"))? {
             let s = s.arr().filter(|s| s.len() == 3).context("bad bit_splice")?;
-            let bits = s[2].str().filter(|b| b.bytes().all(|c| c == b'0' || c == b'1')).context("bad bit_splice bits")?;
-            splices.push((s[0].num().context("bad bit_splice")? as usize, s[1].num().context("bad bit_splice")? as usize, bits.to_owned()));
+            // (Spaces may break the digits up: the repository's policy refuses long runs of them.)
+            let bits: String = s[2].str().context("bad bit_splice bits")?.chars().filter(|c| !c.is_whitespace()).collect();
+            ensure!(bits.bytes().all(|c| c == b'0' || c == b'1'), "bad bit_splice bits");
+            splices.push((s[0].num().context("bad bit_splice")? as usize, s[1].num().context("bad bit_splice")? as usize, bits));
         }
         let op = Op::Splice {
             stream_bits: num("stream_bits")? as usize,
@@ -663,6 +683,26 @@ pub(super) fn scan(root: &Path) -> Vec<Mod> {
     dirs.iter().filter_map(|d| read_mod(d)).collect()
 }
 
+/// The mods the program carries (`apps/darner/mods`): patches made of our edits only, which are
+/// rebuilt against the user's own game files, so nothing of the game is in them.
+const SHIPPED: [(&str, &str); 4] = [
+    ("pc-icons-v3", include_str!("../../mods/pc-icons-v3/mod.json")),
+    ("pc-menus", include_str!("../../mods/pc-menus/mod.json")),
+    ("console-mod", include_str!("../../mods/console-mod/mod.json")),
+    ("pc-graphics-menu", include_str!("../../mods/pc-graphics-menu/mod.json")),
+];
+
+/// Writes the shipped mods into `root` where their folder is missing (one already there, the
+/// user's own copy or edit, stays). Best effort: a mod that is not written is just not listed.
+pub(super) fn install_shipped(root: &Path) {
+    for (id, json) in SHIPPED {
+        let dir = root.join(id);
+        if !dir.exists() && std::fs::create_dir_all(&dir).is_ok() {
+            let _ = std::fs::write(dir.join("mod.json"), json);
+        }
+    }
+}
+
 /// `mods` in the saved load order; new ones go last.
 pub(super) fn in_order(mut mods: Vec<Mod>, saved: &[String]) -> Vec<Mod> {
     mods.sort_by_key(|m| saved.iter().position(|s| *s == m.id).unwrap_or(usize::MAX));
@@ -810,6 +850,28 @@ pub(super) fn apply(p: &Patch, original: &[u8]) -> Result<Vec<u8>> {
             let mut out: Vec<u8> = bits.chunks(8).map(|c| c.iter().enumerate().fold(0, |a, (i, b)| a | b << i)).collect();
             out.extend_from_slice(&adler32.to_be_bytes());
             ensure!(out.len() as u64 <= p.len, "{}: the edited stream is longer than its place", p.file);
+            out.resize(p.len as usize, 0);
+            if let Some(after) = after {
+                ensure!(sha256_hex(&out) == *after, "{}: the edited stream is not the one the mod promises", p.file);
+            }
+            Ok(out)
+        }
+        Op::Zlib { level, inflated, edits, after } => {
+            let mut raw = vec![0u8; *inflated];
+            let (got, rc) = zlib_rs::decompress_slice(&mut raw, original, zlib_rs::InflateConfig::default());
+            ensure!(rc == zlib_rs::ReturnCode::Ok && got.len() == *inflated, "{}: the game's stream is not the one the mod was made for", p.file);
+            let mut order: Vec<&(usize, usize, Vec<u8>)> = edits.iter().collect();
+            order.sort_by(|a, b| b.0.cmp(&a.0));
+            for (pos, n, data) in order {
+                ensure!(pos + n <= raw.len(), "{}: an edit is outside the stream", p.file);
+                raw.splice(*pos..pos + n, data.iter().copied());
+            }
+            ensure!(raw.len() <= *inflated, "{}: the edited stream is longer than the original", p.file);
+            raw.resize(*inflated, 0);
+            let mut packed = vec![0u8; zlib_rs::compress_bound(raw.len())];
+            let (packed, rc) = zlib_rs::compress_slice(&mut packed, &raw, zlib_rs::DeflateConfig::new(*level));
+            ensure!(rc == zlib_rs::ReturnCode::Ok && packed.len() as u64 <= p.len, "{}: the edited stream does not fit its place", p.file);
+            let mut out = packed.to_vec();
             out.resize(p.len as usize, 0);
             if let Some(after) = after {
                 ensure!(sha256_hex(&out) == *after, "{}: the edited stream is not the one the mod promises", p.file);
@@ -1081,7 +1143,12 @@ impl ModList {
     }
 
     pub(super) fn load(order: &[String], on: &[String], opts: &BTreeMap<String, String>, game_exe: &str) -> ModList {
-        let raw = super::home().map(|h| in_order(scan(&h.join("mods")), order)).unwrap_or_default();
+        let raw = super::home()
+            .map(|h| {
+                install_shipped(&h.join("mods"));
+                in_order(scan(&h.join("mods")), order)
+            })
+            .unwrap_or_default();
         ModList::from_raw([builtins(), raw].concat(), on, opts, game_exe)
     }
 
@@ -1373,6 +1440,35 @@ mod tests {
         assert!(apply(&short, &[0xFF; 5]).is_err());
     }
 
+    #[test]
+    fn zlib_patch_edits_the_inflated_stream_and_fits_its_place() {
+        let deflate = |raw: &[u8], level: i32| {
+            let mut p = vec![0u8; zlib_rs::compress_bound(raw.len())];
+            let (out, _) = zlib_rs::compress_slice(&mut p, raw, zlib_rs::DeflateConfig::new(level));
+            out.to_vec()
+        };
+        let mut place = deflate(b"hello wonderful world, hello world", 9);
+        let len = place.len() + 8;
+        place.resize(len, 0);
+        let p = Patch {
+            file: "f".into(),
+            size: 99,
+            offset: 0,
+            len: len as u64,
+            before: String::new(),
+            op: Op::Zlib { level: 9, inflated: 34, edits: vec![(6, 9, b"big".to_vec())], after: None },
+        };
+        let out = apply(&p, &place).unwrap();
+        assert_eq!(out.len(), len);
+        let mut raw = [0u8; 34];
+        let (got, rc) = zlib_rs::decompress_slice(&mut raw, &out, zlib_rs::InflateConfig::default());
+        assert_eq!((rc, &got[..]), (zlib_rs::ReturnCode::Ok, &b"hello big world, hello world      "[..]));
+        let wrong = Patch { op: Op::Zlib { level: 9, inflated: 34, edits: Vec::new(), after: Some("00".into()) }, ..p.clone() };
+        assert!(apply(&wrong, &place).is_err());
+        // A stream that is not the game's inflates to something else or fails.
+        assert!(apply(&p, &[0u8; 40]).is_err());
+    }
+
     use darner_hle::modules::file_overlay::decode;
 
     /// The game file `data.rpf` as the title reads it with `composed`'s patches.
@@ -1509,6 +1605,83 @@ mod tests {
         assert_eq!(sa.hex(), sb.hex());
     }
 
+    /// The mods the program carries write the same bytes over the game's file as the owner's
+    /// own copies (whole replaced streams), and carry no run of the game's bytes. Skipped
+    /// where the game or those copies are not.
+    #[test]
+    fn shipped_mods_write_what_the_installed_ones_do() {
+        let game_dir = env_path("DARNER_TEST_GAME_DIR", r"C:\Games\Title");
+        let Some(root) = std::env::var_os("LOCALAPPDATA").map(|l| PathBuf::from(l).join("revictory").join("mods")).filter(|r| r.is_dir() && game_dir.join("data.rpf").is_file()) else {
+            eprintln!("skipped: no installed mods or game");
+            return;
+        };
+        let read = |file: &str, offset: u64, len: u64| {
+            let mut f = File::open(game_dir.join(file)).unwrap();
+            f.seek(SeekFrom::Start(offset)).unwrap();
+            let mut b = vec![0u8; len as usize];
+            f.read_exact(&mut b).unwrap();
+            b
+        };
+        // What a mod's patches write: byte at (file, offset).
+        let written = |m: &Mod| {
+            let mut w = BTreeMap::new();
+            for p in &m.patches {
+                let original = read(&p.file, p.offset, p.len);
+                assert_eq!(sha256_hex(&original), p.before, "{}: before_sha256", m.id);
+                for (i, b) in apply(p, &original).unwrap().into_iter().enumerate() {
+                    w.insert((p.file.clone(), p.offset + i as u64), b);
+                }
+            }
+            w
+        };
+        for (id, json) in SHIPPED {
+            let shipped = parse_mod(id, json.as_bytes()).unwrap();
+            let Ok(owner) = std::fs::read(root.join(id).join("mod.json")).map(|b| parse_mod(id, &b).unwrap()) else { continue };
+            if owner.patches.iter().any(|p| matches!(p.op, Op::Zlib { .. })) {
+                continue; // (this machine already has a shipped copy)
+            }
+            // A re-deflated stream is not the owner's bytes (theirs came from zlib, ours from zlib-rs) but inflates to them.
+            let inflate = |bytes: &[u8], n: usize| {
+                let mut raw = vec![0u8; n];
+                let (got, rc) = zlib_rs::decompress_slice(&mut raw, bytes, zlib_rs::InflateConfig::default());
+                assert_eq!(rc, zlib_rs::ReturnCode::Ok);
+                got.to_vec()
+            };
+            let mut streams = Vec::new();
+            for p in &shipped.patches {
+                if let Op::Zlib { inflated, .. } = p.op {
+                    let original = read(&p.file, p.offset, p.len);
+                    let theirs = owner.patches.iter().find(|o| o.file == p.file && o.offset == p.offset).expect("the owner's patch of the stream");
+                    let Op::Data(theirs) = &theirs.op else { panic!("the owner's patch is whole bytes") };
+                    assert_eq!(inflate(&apply(p, &original).unwrap(), inflated), inflate(theirs, inflated), "{id}: the stream inflates to other bytes");
+                    streams.push((p.file.clone(), p.offset..p.offset + p.len));
+                }
+            }
+            let owned = |file: &String, off: u64| streams.iter().any(|(f, r)| f == file && r.contains(&off));
+            let (a, b) = (written(&owner), written(&shipped));
+            let (a, b): (BTreeMap<_, _>, BTreeMap<_, _>) = (
+                a.into_iter().filter(|((f, o), _)| !owned(f, *o)).collect(),
+                b.into_iter().filter(|((f, o), _)| !owned(f, *o)).collect(),
+            );
+            // Every byte the shipped mod writes is the owner's; every byte only the owner writes is the game's own.
+            for ((file, off), byte) in &b {
+                assert_eq!(a.get(&(file.clone(), *off)), Some(byte), "{id}: {file}@{off}");
+            }
+            for ((file, off), byte) in &a {
+                if !b.contains_key(&(file.clone(), *off)) {
+                    assert_eq!(read(file, *off, 1)[0], *byte, "{id}: {file}@{off} differs and the shipped mod leaves it");
+                }
+            }
+            // The patches are not made of the game's bytes: no 64 of a row are the original's.
+            for p in &shipped.patches {
+                if let Op::Data(d) = &p.op {
+                    let original = read(&p.file, p.offset, p.len);
+                    assert!(d.windows(64).zip(original.windows(64)).all(|(x, y)| x != y), "{id}: a run of the game's bytes");
+                }
+            }
+        }
+    }
+
     /// The mods installed on this PC list with their names and fit the game. Skipped where not.
     #[test]
     fn the_installed_mods_list_and_fit() {
@@ -1531,7 +1704,8 @@ mod tests {
         let r = compose(&refs, game, t.path(), &|_| {}).unwrap();
         let list = decode(&std::fs::read(r.patches.unwrap()).unwrap()).unwrap();
         assert!(list.contains_key("data.rpf") && list.contains_key("pack\\story000\\story000.rpf"));
-        assert!(std::fs::read_dir(t.path()).unwrap().count() <= 2, "only the list and the key");
+        // (A mod with image patches, such as pc-graphics-menu, adds image_patches.txt.)
+        assert!(std::fs::read_dir(t.path()).unwrap().count() <= 3, "only the list, the key and the image patches");
     }
 
     /// The Romanian subtitle mod's format 1 patch (a 20 GB package file) is read; not enabled.

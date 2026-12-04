@@ -45,6 +45,14 @@ const EXCEPTIONS: &[(&str, &str)] = &[
         "the project's own logo, shown in the README (owner's picture, 2026-12-01)",
     ),
     (
+        "crates/darner-gpu/src/overlay/ui/esc-art/settings-bg.kba",
+        "the ESC menu's own background (original art made for SebastianVI with Codex, 2026-12-04), a stand-in where the user has no picture of the game's; no title bytes",
+    ),
+    (
+        "crates/darner-gpu/src/overlay/ui/esc-art/logo.kba",
+        "the ESC menu's own logo (original art made for SebastianVI with Codex, 2026-12-04), a stand-in where the user has no picture of the game's; no title bytes",
+    ),
+    (
         "apps/darner/sebastianvi.ico",
         "the project's own icon, built into SebastianVI.exe (owner's picture, 2026-12-01)",
     ),
