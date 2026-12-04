@@ -235,8 +235,8 @@ const WIDGETS: &[Widget] = &[
     Widget { what: What::HomeSummary, scope: Scope::Tab(Tab::Home), kind: Kind::HomePill, label: "Profile", help: "Click to change the Graphics settings.", at: [22, 518, 700, 36] },
     // --- Graphics tab (also the setup's picture page) ---
     row(What::FsrOutput, Tab::Graphics, Kind::Step, "Output resolution", ROW_Y, "The size of the picture. 1440p is the default; 4K needs a much stronger graphics card. Shared with the F1 menu in game."),
-    row(What::Fsr, Tab::Graphics, Kind::Step, "Upscaler", ROW_Y + PITCH, "AMD's FSR 4 PC upscaler in place of the game's own anti-aliasing. Lower profiles free up the graphics card, not the processor."),
-    row(What::Framegen, Tab::Graphics, Kind::Switch, "Frame generation (FSR 4, 2x)", ROW_Y + 2 * PITCH, "A frame made between each two of the game's. Needs the FSR 4 upscaler. Shared with the F1 menu in game."),
+    row(What::Fsr, Tab::Graphics, Kind::Step, "Upscaler", ROW_Y + PITCH, "FSR 4 (AMD RDNA 4 cards) or DLSS (GeForce RTX cards) in place of the game's own anti-aliasing. Lower profiles free up the graphics card, not the processor."),
+    row(What::Framegen, Tab::Graphics, Kind::Switch, "Frame generation (2x)", ROW_Y + 2 * PITCH, "A frame made between each two of the game's: FSR 4's or DLSS's, with the upscaler picked above. Shared with the F1 menu in game."),
     row(What::Cap, Tab::Graphics, Kind::Step, "Frame cap", 302, "The game's frame rate. Can be changed in game (F1), and is kept."),
     row(What::Console, Tab::Graphics, Kind::Step, "Console", 302 + PITCH, "The console the game believes it runs on: it picks its resolution and memory by it."),
     row(What::Borderless, Tab::Graphics, Kind::Switch, "Borderless full screen", 302 + 2 * PITCH, "The picture over the whole screen, without a window frame."),
@@ -548,12 +548,7 @@ fn short_profile_summary(c: &Choices) -> String {
     if !fsr_on {
         parts.push("NATIVE".into());
     } else {
-        let tier = match c.fsr {
-            1 => "QUALITY",
-            2 => "BALANCED",
-            _ => "PERFORMANCE",
-        };
-        parts.push(format!("FSR 4 {tier}"));
+        parts.push(PROFILES[c.fsr.min(PROFILES.len() - 1)].1.to_ascii_uppercase());
     }
     if c.framegen && fsr_on {
         parts.push("FRAME GEN 2X".into());

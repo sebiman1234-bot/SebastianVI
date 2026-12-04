@@ -161,6 +161,56 @@ fn check_archives(title_dir: &Path, names: &[&str]) -> Result<()> {
     Ok(())
 }
 
+/// The folder native mods are loaded from: `mods` of the data folder (`DARNER_HOME`, else
+/// `%LOCALAPPDATA%\revictory`), the folder the launcher's Mods tab opens.
+#[cfg(windows)]
+fn native_mods_dir() -> Option<std::path::PathBuf> {
+    let home = darner_core::config::home_override()
+        .or_else(|| std::env::var_os("LOCALAPPDATA").map(|l| std::path::PathBuf::from(l).join(darner_core::config::HOME_NAME)))?;
+    Some(home.join("mods"))
+}
+
+/// The `*.dll` files right in `dir` (not in its mod folders), by name.
+#[cfg(any(windows, test))]
+fn native_mod_files(dir: &Path) -> Vec<std::path::PathBuf> {
+    let mut found: Vec<std::path::PathBuf> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_file() && p.extension().is_some_and(|x| x.eq_ignore_ascii_case("dll")))
+        .collect();
+    found.sort();
+    found
+}
+
+/// Loads every DLL right in the mods folder (Darner's `load_mods`): a trainer such as GHST
+/// Trainer starts its own threads from `DllMain` and finds the title by itself. Off with
+/// `DARNER_NATIVE_MODS=0`. One that fails to load is told and skipped.
+#[cfg(windows)]
+fn load_native_mods() {
+    use std::os::windows::ffi::OsStrExt as _;
+    use windows_sys::Win32::System::LibraryLoader::LoadLibraryW;
+    if std::env::var("DARNER_NATIVE_MODS").is_ok_and(|v| v.trim() == "0") {
+        println!("native mods    off (DARNER_NATIVE_MODS=0)");
+        return;
+    }
+    let Some(dir) = native_mods_dir() else { return };
+    for dll in native_mod_files(&dir) {
+        let wide: Vec<u16> = dll.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+        // SAFETY: a NUL-terminated path; the module stays loaded for the whole run.
+        let module = unsafe { LoadLibraryW(wide.as_ptr()) };
+        if module.is_null() {
+            let error = std::io::Error::last_os_error();
+            println!("native mods    {} not loaded: {error}", dll.display());
+            tracing::warn!(path = %dll.display(), %error, "native mod not loaded");
+        } else {
+            println!("native mods    {} loaded", dll.display());
+            tracing::info!(path = %dll.display(), "native mod loaded");
+        }
+    }
+}
+
 /// Pre-flight check before executing title code: Xbox Series binaries are
 /// compiled for Zen 2 and require AVX2.
 #[cfg(windows)]
@@ -588,6 +638,12 @@ pub fn run(
     // The mods' patches of the program itself (`DARNER_IMAGE_PATCHES`, from the launcher).
     #[cfg(windows)]
     crate::launcher::apply_image_patches(&mut prepared)?;
+    // Native mods (a trainer DLL, as Darner's mods folder takes them): loaded before the title
+    // is mapped, so one that watches for `darner-image-*.dll` sees it arrive.
+    #[cfg(windows)]
+    if execute {
+        load_native_mods();
+    }
     let image = darner_loader::load(&prepared, &images)?;
     // The program is mapped from the copy `load` wrote: the file's bytes
     // and their patched copy are not read again, and were held for the
@@ -1341,6 +1397,26 @@ impl LoaderLock {
             self.free.notify_one();
         }
         result
+    }
+}
+
+#[cfg(test)]
+mod native_mod_tests {
+    use super::native_mod_files;
+
+    /// Only the DLLs right in the folder, by name: not the mods' folders, nor other files.
+    #[test]
+    fn only_dlls_right_in_the_mods_folder_are_loaded() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["b-trainer.dll", "A.DLL", "notes.txt", "ghst-trainer.ini"] {
+            std::fs::write(dir.path().join(name), b"x").unwrap();
+        }
+        std::fs::create_dir(dir.path().join("pc-icons-v3")).unwrap();
+        std::fs::write(dir.path().join("pc-icons-v3").join("inner.dll"), b"x").unwrap();
+        let names: Vec<String> =
+            native_mod_files(dir.path()).iter().map(|p| p.file_name().unwrap().to_string_lossy().into_owned()).collect();
+        assert_eq!(names, ["A.DLL", "b-trainer.dll"]);
+        assert!(native_mod_files(&dir.path().join("missing")).is_empty());
     }
 }
 

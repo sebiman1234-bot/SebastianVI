@@ -974,11 +974,8 @@ extern "system" fn window_proc(
             }
         }
         wm::WM_KEYDOWN if (lparam & (1 << 30)) == 0 && !f1_open => match wparam as u32 {
-            0x77 if super::gameinput::native_mouse_enabled() => {
-                // VK_F8 toggles vehicle camera auto-center bypass
-                crate::mousehook::toggle_vehicle_auto_center();
-                return 0;
-            }
+            // F8 no longer toggles the vehicle camera auto-centre: a stray press locked the car
+            // camera forward, and F8 opens the GHST trainer now (F1's item still toggles it).
             0x78 => {
                 // VK_F9 toggles manual capture override
                 super::gameinput::toggle_user_mouse_capture(hwnd);

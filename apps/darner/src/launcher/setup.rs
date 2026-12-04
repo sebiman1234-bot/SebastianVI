@@ -171,12 +171,12 @@ pub(super) fn gpu() -> Gpu {
 /// What a card changes of the monitor's picture on a fresh install: the PC upscaler profile
 /// (0: none of ours) and the frame generation kind. RDNA 4 keeps FSR 4 (profile and kind as
 /// `defaults_for` and `Choices::default` have them: `None`). FSR 4 does not run on other
-/// cards, so they take no upscaler of ours: older AMD FSR 3 frame generation, NVIDIA DLSS's
-/// upscaler (the engine's own default mode) and frame generation.
+/// cards, so they take no upscaler of ours: older AMD FSR 3 frame generation, NVIDIA the
+/// launcher's DLSS Quality profile and DLSS frame generation.
 fn gpu_picture(gpu: Gpu) -> Option<(usize, &'static str)> {
     match gpu {
         Gpu::OlderAmd => Some((0, "fsr")),
-        Gpu::Nvidia => Some((0, "dlss")),
+        Gpu::Nvidia => Some((super::choices::DLSS_FROM, "dlss")),
         Gpu::Rdna4 | Gpu::Other => None,
     }
 }
@@ -333,9 +333,10 @@ mod tests {
             assert_eq!((e["DARNER_MENU_FG_TYPE"].as_str(), e["DARNER_MENU_PC_UPSCALE"].as_str(), e["DARNER_MENU_FRAMEGEN"].as_str()), ("fsr4", "quality", "2"));
         }
         // Older AMD: no FSR 4 upscaler, FSR 3 frame generation (off: it needs the DLSS path). NVIDIA: DLSS's.
-        for (gpu, kind, fg, file) in [(Gpu::OlderAmd, "fsr", false, "0"), (Gpu::Nvidia, "dlss", true, "2")] {
+        let dlss = super::super::choices::DLSS_FROM;
+        for (gpu, fsr, kind, fg, file) in [(Gpu::OlderAmd, 0, "fsr", false, "0"), (Gpu::Nvidia, dlss, "dlss", true, "2")] {
             let c = with_defaults(Choices::default(), d, gpu, true);
-            assert_eq!((c.fsr, c.fg_kind.as_str(), c.framegen), (0, kind, fg));
+            assert_eq!((c.fsr, c.fg_kind.as_str(), c.framegen), (fsr, kind, fg));
             let e = super::super::choices::lines(&c.engine(""));
             assert_eq!((e["DARNER_MENU_FG_TYPE"].as_str(), e["DARNER_MENU_FRAMEGEN"].as_str()), (kind, file));
             assert!(!c.settings().contains_key("DARNER_DLSS_MODE"));

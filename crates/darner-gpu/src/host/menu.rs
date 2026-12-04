@@ -46,7 +46,7 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 };
 
 use super::font::{Canvas, Face, Rgb, border, bpp, glyph, layout_scale, s, shadow, text_px, theme, ui_scale};
-use super::{Host, HostList, transition};
+use super::{Host, HostList, overlay, transition};
 
 /// The longest line of text in the box, in characters: what a row does, a note.
 const COLUMNS: u32 = 60;
@@ -1060,7 +1060,7 @@ pub(super) fn hud_x(right: bool, w: u32, width: u32, margin: u32) -> u32 {
     if right { room.saturating_sub(margin) } else { margin.min(room) }
 }
 
-fn fps_line_on() -> &'static AtomicBool {
+pub(super) fn fps_line_on() -> &'static AtomicBool {
     static ON: OnceLock<AtomicBool> = OnceLock::new();
     ON.get_or_init(|| AtomicBool::new(std::env::var_os("DARNER_FPS_LINE").is_none_or(|v| v != "0")))
 }
@@ -1365,7 +1365,7 @@ impl Layout {
     /// margin from the picture's edges.
     fn pill(&self) -> (u32, u32, u32) {
         let lp = layout_scale(self.pct);
-        (s(340, lp).min(self.width), s(30, lp), s(10, lp))
+        (s(240, lp).min(self.width), s(16, lp), s(5, lp))
     }
 }
 
@@ -1616,26 +1616,29 @@ fn render(view: &View, layout: &Layout) -> Option<Canvas> {
     Some(c)
 }
 
-/// The frame-rate line's picture, shown in the corner while the menu is closed: a small box
-/// as wide as its text, in a picture as wide as the menu's buffers. The picture, and the
-/// size of the box in it.
+/// The frame-rate line's picture, shown in the corner while the menu is closed: the text
+/// alone (small, a thin dark outline) on the background colour, which the see-through draw
+/// leaves out ([`overlay::draw`]); without it the background shows as a tiny box. In a
+/// picture as wide as the menu's buffers. The picture, and the size of the text's box in it.
 fn render_pill(text: &str, layout: &Layout) -> Option<(Canvas, (u32, u32))> {
     let (room, height, _) = layout.pill();
     let lp = layout_scale(layout.pct);
     let mut c = Canvas::new(layout.width, height)?;
-    let face = Face::mono(text_px(14, layout.pct), true);
-    let pad = s(10, lp);
+    let face = Face::mono(text_px(10, layout.pct), true);
+    let pad = s(2, lp);
     let width = (c.text_width(text, face).max(0) as u32 + 2 * pad).min(room);
-    let bar = s(2, lp).max(2);
     c.clear(theme::BG);
-    c.fill_rect(0, 0, width, height, theme::BORDER);
-    let line = border(layout.pct);
-    c.fill_rect(line, line, width - line, height - line, theme::BG);
-    c.top_gradient_bar(width, bar, theme::PINK, theme::CYAN);
     let text = c.fitted(text, face, (width - 2 * pad) as i32);
-    c.text(pad as i32, (bar + s(5, lp)) as i32, text, face, theme::CYAN, shadow(layout.pct));
+    let (x, y) = (pad as i32, pad as i32);
+    for (dx, dy) in [(-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (1, 1), (-1, 1), (1, -1)] {
+        c.text(x + dx, y + dy, text, face, theme::SHADOW, 0);
+    }
+    c.text(x, y, text, face, theme::CYAN, 0);
     Some((c, (width, height)))
 }
+
+/// The blended draw failed to make its pipeline: the copy takes over.
+static BLEND_OFF: AtomicBool = AtomicBool::new(false);
 
 struct Buffers {
     format: DXGI_FORMAT,
@@ -1654,16 +1657,18 @@ struct Buffers {
     /// The size of the picture written last, from the buffers' upper left corner (the whole
     /// box, or the frame-rate line's); none before the first.
     drawn: Option<(u32, u32)>,
+    /// Painted as RGBA with alpha and blended ([`overlay::draw`]), not copied.
+    blend: bool,
 }
 
 // SAFETY: free-threaded resources, and memory only written under the presenter's lock.
 unsafe impl Send for Buffers {}
 
 impl Buffers {
-    fn new(host: &Host, format: DXGI_FORMAT, pct: u32) -> Option<Buffers> {
+    fn new(host: &Host, format: DXGI_FORMAT, pct: u32, blend: bool) -> Option<Buffers> {
         let layout = Layout::new(pct);
         let (width, height) = (layout.width, layout.height);
-        let pitch = (width * bpp(format)?).next_multiple_of(256);
+        let pitch = (width * if blend { 4 } else { bpp(format)? }).next_multiple_of(256);
         let bytes = u64::from(pitch) * u64::from(height);
         let uploads = (0..UPLOADS).map(|_| host.upload_buffer(bytes)).collect::<Option<Vec<_>>>()?;
         let heap = D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() };
@@ -1686,7 +1691,7 @@ impl Buffers {
         }
         let card = card?;
         crate::cardledger::made(&host.device, &card, crate::cardledger::Kind::OtherLocal);
-        Some(Buffers { format, pct, width, height, pitch, uploads, card, turn: 0, fresh: false, used: false, drawn: None })
+        Some(Buffers { format, pct, width, height, pitch, uploads, card, turn: 0, fresh: false, used: false, drawn: None, blend })
     }
 
     /// Writes the picture `canvas`, as wide as the buffers and no higher, of which `drawn`
@@ -1695,7 +1700,8 @@ impl Buffers {
         if canvas.width != self.width || canvas.height > self.height {
             return;
         }
-        let Some(picture) = canvas.pack(self.format, self.pitch as usize) else { return };
+        let picture = if self.blend { canvas.pack_see(self.pitch as usize, theme::BG) } else { canvas.pack(self.format, self.pitch as usize) };
+        let Some(picture) = picture else { return };
         self.drawn = Some((drawn.0.min(canvas.width), drawn.1.min(canvas.height)));
         self.turn = (self.turn + 1) % UPLOADS;
         // SAFETY: a mapped upload buffer of the picture's size or more, which the card read frames ago.
@@ -2806,6 +2812,9 @@ impl Menu {
         // resize (or a format change) tries again, so one transient
         // failure does not take the menu and the frame-rate line away for
         // the run.
+        // Blended while the picture's format allows (the line is only its text; the open menu
+        // is drawn solid), else copied.
+        let blend = overlay::takes(format) && !BLEND_OFF.load(Ordering::Relaxed);
         if self.failed && self.failed_at == Some((format, pct)) {
             return;
         }
@@ -2819,9 +2828,9 @@ impl Menu {
         // in builds with the `record` feature).
         #[cfg(any(feature = "diagnostics", feature = "record"))]
         let _ours = crate::replay::record::unrecorded();
-        if self.buffers.as_ref().is_none_or(|b| (b.format, b.pct) != (format, pct)) {
+        if self.buffers.as_ref().is_none_or(|b| (b.format, b.pct, b.blend) != (format, pct, blend)) {
             std::mem::forget(self.buffers.take());
-            self.buffers = Buffers::new(host, format, pct);
+            self.buffers = Buffers::new(host, format, pct, blend);
             self.failed = self.buffers.is_none();
             self.failed_at = self.failed.then_some((format, pct));
             self.changed = true;
@@ -2854,6 +2863,26 @@ impl Menu {
         } else {
             layout.placed((width, height))
         };
+        if buffers.blend {
+            // SAFETY: an open list and live buffers (the card is in the pixel shader state from its first use on).
+            unsafe {
+                if std::mem::take(&mut buffers.fresh) {
+                    if std::mem::replace(&mut buffers.used, true) {
+                        crate::barstat::rb(&list.list, &[transition(&buffers.card, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST)]);
+                    }
+                    list.list.CopyResource(&buffers.card, &buffers.uploads[buffers.turn].0);
+                    crate::barstat::rb(&list.list, &[transition(&buffers.card, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE)]);
+                }
+            }
+            // The line: background out; the menu: all solid.
+            let solid = if line.is_some() { 0.0 } else { 1.0 };
+            if !overlay::draw(host, list, back, format, (width, height), &buffers.card, buffers.pitch, (x, y), (w, h), solid) {
+                // No pipeline: copied from the next frame on.
+                BLEND_OFF.store(true, Ordering::Relaxed);
+                self.changed = true;
+            }
+            return;
+        }
         let list = &list.list;
         // SAFETY: an open list and live resources; the box lies within both.
         unsafe {
@@ -3393,7 +3422,7 @@ mod tests {
         menu.started = menu.values.clone();
         let dlss = ITEMS.iter().position(|i| i.var == "DARNER_MENU_DLSS").expect("in the menu");
         menu.change_and_save(dlss, 1);
-        let text = std::fs::read_to_string(home.join("darner-settings.txt")).expect("saved without a save line");
+        let text = std::fs::read_to_string(home.join("sebastianvi-settings.txt")).expect("saved without a save line");
         assert!(text.contains("DARNER_MENU_DLSS=quality"), "{text}");
         assert_eq!(menu.note, "SAVED. APPLIES AT THE NEXT START OF THE GAME");
         // A later start may have no NVIDIA files. An unrelated F1 edit must merge with
@@ -3403,7 +3432,7 @@ mod tests {
         menu.values[fps] = "120".to_owned();
         menu.started = menu.values.clone();
         menu.change_and_save(fps, 1);
-        let text = std::fs::read_to_string(home.join("darner-settings.txt")).unwrap();
+        let text = std::fs::read_to_string(home.join("sebastianvi-settings.txt")).unwrap();
         assert!(text.lines().any(|line| line == "DARNER_MENU_DLSS=quality"));
         assert!(text.lines().any(|line| line == "DARNER_MENU_FPS=60"));
 
@@ -3414,7 +3443,7 @@ mod tests {
         menu.started = menu.values.clone();
         menu.change_and_save(ambient, 1);
         menu.change_and_save(ambient, -1);
-        let text = std::fs::read_to_string(home.join("darner-settings.txt")).unwrap();
+        let text = std::fs::read_to_string(home.join("sebastianvi-settings.txt")).unwrap();
         assert!(text.lines().any(|line| line == "DARNER_AMBIENT=constant:0.25"), "{text}");
         // A launcher's choice back to NOT SET leaves no line of its own.
         let console = ITEMS.iter().position(|i| i.var == CONSOLE).expect("in the menu");
@@ -3423,7 +3452,7 @@ mod tests {
         menu.started = menu.values.clone();
         menu.change_and_save(console, 1);
         menu.change_and_save(console, -1);
-        let text = std::fs::read_to_string(home.join("darner-settings.txt")).unwrap();
+        let text = std::fs::read_to_string(home.join("sebastianvi-settings.txt")).unwrap();
         assert!(!text.contains(CONSOLE), "{text}");
 
         // Every note fits the box and can be drawn.
@@ -4648,11 +4677,12 @@ mod tests {
             let (long, wide) = render_pill("FPS: 127.5  FG: 765.0", &l).expect("a picture");
             assert_eq!((short.width, short.height), (l.width, height));
             assert!(small.0 < wide.0 && wide.0 < room && small.1 == height && margin > 0, "{pct}%");
-            // Its border is its own, and its text lies inside it.
-            assert_eq!(long.pixel(0, height - 1), theme::BORDER);
-            assert_eq!(long.pixel(wide.0 - 1, height / 2), theme::BORDER);
-            assert_eq!(long.pixel(wide.0, height / 2), theme::BG);
+            // Its background is the one the see-through draw leaves out, and its text lies inside.
+            assert_eq!(long.pixel(wide.0 - 1, height - 1), theme::BG);
             assert!((0..wide.0).any(|x| (0..height).any(|y| long.pixel(x, y) == theme::CYAN)), "no text at {pct}%");
+            assert!((0..wide.0).any(|x| (0..height).any(|y| long.pixel(x, y) == theme::SHADOW)), "no outline at {pct}%");
+            assert!(long.pack_see(l.width as usize * 4, theme::BG).expect("packed").chunks(4).any(|p| p[3] == 0));
+            assert!(height <= s(16, layout_scale(pct)) && margin <= s(5, layout_scale(pct)));
             let (_, cut) = render_pill(&"W".repeat(200), &l).expect("a picture");
             assert_eq!(cut.0, room);
         }

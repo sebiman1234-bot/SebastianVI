@@ -86,6 +86,44 @@ pub(crate) enum Role {
     /// Gives the reflection rays that found nothing the sky's light
     /// (`CS_RayMiss`, not `CS_RayMiss_Volumetrics` nor the screen probes').
     Miss,
+    /// Resolves the reflections over time (`CS_TemporalResolve*`: opaque,
+    /// glass or water; run indirectly): the stand-in bounds what a pixel
+    /// reflects by the light the estimate has for the reflected direction
+    /// ([`after_reflect`]). Ported from ReVIctory-RDNA3 (GPL-3.0-or-later).
+    Reflect(ReflectKind),
+    /// Lights the views the screen probes do not run in (`CS_ApplyProbeIrradiance`:
+    /// the pause menu, the wardrobe, mirrors): black probe misses are filled
+    /// with the room's light and the sky's spikes indoors bounded
+    /// ([`after_secondary`], `DARNER_AMBIENT_SECONDARY`).
+    Secondary,
+    /// Gathers the nearby off-screen local lights from the title's uploaded
+    /// light list (`CS_ShadowTileBalanceRTCost`) so lamps and signs behind the
+    /// camera still light the estimate ([`after_lights`], `DARNER_AMBIENT_LIGHTS`).
+    Lights,
+}
+
+/// Which surface's reflections a resolve writes.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum ReflectTarget {
+    /// Opaque smooth surfaces (`DARNER_REFLECT_STANDIN`).
+    Opaque,
+    /// Glass and alpha surfaces (`DARNER_REFLECT_GLASS`).
+    Glass,
+    /// Water surface (`DARNER_REFLECT_WATER`).
+    Water,
+}
+
+/// Which reflection resolve variant a pipeline is, and where its reflections
+/// image and depth sit in the compute tables.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct ReflectKind {
+    pub(crate) target: ReflectTarget,
+    /// Candidate `(root parameter, dwords into table)` places for the
+    /// reflections image (the same image twice, the second if the first is not
+    /// read).
+    pub(crate) slots: [(u8, u32); 2],
+    /// Where the surface's depth SRV sits in the compute table.
+    pub(crate) depth: (u8, u32),
 }
 
 /// The program's part in this, by its name in the container.
@@ -99,6 +137,34 @@ pub(crate) fn role(container: &[u8]) -> Option<Role> {
         Some(Role::Air)
     } else if is_miss(container) {
         Some(Role::Miss)
+    } else if has(b"CS_ApplyProbeIrradiance") {
+        Some(Role::Secondary)
+    } else if has(b"CS_ShadowTileBalanceRTCost") {
+        Some(Role::Lights)
+    } else {
+        reflect_role(&has)
+    }
+}
+
+/// The reflections' temporal resolves (the variants differ in where their
+/// tables hold the image).
+fn reflect_role(has: &dyn Fn(&[u8]) -> bool) -> Option<Role> {
+    use ReflectTarget::{Glass, Opaque, Water};
+    let kind = |target, slots, depth| Some(Role::Reflect(ReflectKind { target, slots, depth }));
+    if has(b"CS_TemporalResolve2_Opaque") {
+        kind(Opaque, REFLECTED, REFLECT_DEPTH)
+    } else if has(b"CS_TemporalResolve1_Opaque") {
+        kind(Opaque, REFLECTED_1, REFLECT_DEPTH)
+    } else if has(b"CS_TemporalResolveOpaque") {
+        kind(Opaque, REFLECTED_PLAIN, REFLECT_DEPTH)
+    } else if has(b"CS_TemporalResolve1_Alpha") {
+        kind(Glass, REFLECTED_1, REFLECT_DEPTH)
+    } else if has(b"CS_TemporalResolve2_Water") {
+        kind(Water, REFLECTED, WATER_DEPTH)
+    } else if has(b"CS_TemporalResolve1_Water") {
+        kind(Water, REFLECTED_1, WATER_DEPTH)
+    } else if has(b"CS_TemporalResolveWater") {
+        kind(Water, REFLECTED_WATER_PLAIN, WATER_DEPTH)
     } else {
         None
     }
@@ -116,7 +182,49 @@ fn is_miss(container: &[u8]) -> bool {
 /// and reads the scene's depth, and where the other writes the light of
 /// visible surfaces: root parameter and place in its table, in dwords.
 pub(crate) const LIGHT: (u8, u32) = (1, 176);
-pub(crate) const DEPTH: (u8, u32) = (0, 464);
+/// The depth plane's view (ReVictory-RDNA3, 2026-11-28): at (0, 464) the
+/// title has the depth buffer's stencil plane (X32_TYPELESS_G8X24_UINT); read
+/// as depth it put every point at the far plane, so the stand-in had no normals
+/// (no directional term), no creases and no places for its cells.
+pub(crate) const DEPTH: (u8, u32) = (0, 688);
+/// Where the stencil plane was taken for the depth: the second try for the
+/// programs whose tables do not hold the depth plane at [`DEPTH`].
+pub(crate) const DEPTH_OLD: (u8, u32) = (0, 464);
+/// The current frame's diffuse probe radiance before the temporal history
+/// is blended in (R9G9B9E5 SRV the title's resolve reads). The tally of the
+/// title's own light reads this one: the history holds the stand-in's raise
+/// of the frames before, which made lit interiors look out of doors.
+pub(crate) const RAW_LIGHT: (u8, u32) = (1, 120);
+/// Where the reflections' resolve writes them (R9G9B9E5 as 32-bit integers,
+/// the picture's size; the same image twice, the second if the first is not
+/// read), and where it reads the scene's depth.
+pub(crate) const REFLECTED: [(u8, u32); 2] = [(1, 128), (1, 144)];
+pub(crate) const REFLECTED_1: [(u8, u32); 2] = [(1, 136), (1, 152)];
+pub(crate) const REFLECTED_PLAIN: [(u8, u32); 2] = [(1, 120), (1, 136)];
+pub(crate) const REFLECTED_WATER_PLAIN: [(u8, u32); 2] = [(1, 80), (1, 88)];
+pub(crate) const REFLECT_DEPTH: (u8, u32) = (0, 752);
+/// Where the water reflection resolves read the water surface's depth (R32_FLOAT).
+pub(crate) const WATER_DEPTH: (u8, u32) = (1, 32);
+/// Where `CS_ApplyProbeIrradiance` writes its light: packed R9G9B9E5 (R32_UINT) at
+/// (1, 32) or colour (R11G11B10 or R16G16B16A16 float) at (1, 24).
+pub(crate) const SECONDARY_U32: (u8, u32) = (1, 32);
+pub(crate) const SECONDARY_F32: (u8, u32) = (1, 24);
+/// `CS_RayMiss`'s half-size reflection buffers (1280x720 for a 2560x1440 picture): the rays'
+/// packed direction and kind (`R32_UINT`), their depth (`R32_FLOAT`), the missed rays' light
+/// it writes (`R11G11B10_FLOAT`; [`MISS_LIGHT`]), and the title's 288-byte view constants.
+pub(crate) const RAYMISS_META: (u8, u32) = (1, 88);
+pub(crate) const RAYMISS_DEPTH: (u8, u32) = (1, 96);
+pub(crate) const RAYMISS_OUT: (u8, u32) = (1, 104);
+pub(crate) const VIEW_RAYMISS: (u8, u32) = (1, 64);
+/// `CS_ShadowTileBalanceRTCost`'s uploaded local lights: 384 light descriptors of 512 bytes at
+/// (0, 88), 384 colours of 16 bytes (linear RGB and luma) at (0, 104), and the title's 288-byte
+/// view constants at (1, 32).
+pub(crate) const LIGHT_LIST: (u8, u32) = (0, 88);
+pub(crate) const LIGHT_COLORS: (u8, u32) = (0, 104);
+pub(crate) const VIEW_LIGHTS: (u8, u32) = (1, 32);
+/// Where the reflections' resolve has the title's sky probe (a cube,
+/// R9G9B9E5; `CS_RayMiss` reads it at the same place of its table).
+pub(crate) const SKY_PROBE: (u8, u32) = (0, 832);
 pub(crate) const RADIANCE: (u8, u32) = (1, 16);
 /// Where the light the air scatters is.
 pub(crate) const AIR: (u8, u32) = (1, 32);
@@ -150,12 +258,114 @@ fn set() -> Set {
     *SET.get_or_init(|| parse(&std::env::var("DARNER_AMBIENT").unwrap_or_default()))
 }
 
+/// `on`, `off`, `0`, a number or nothing in a switch of the stand-ins for
+/// the reflections and the air: unset, empty or `on`: `default`; `0` or `off`
+/// (or something that is no positive number): 0; a positive number: that.
+fn share_parse(set: Option<&str>, default: f32) -> f32 {
+    match set.map(str::trim) {
+        None | Some("") | Some("on") => default,
+        Some("0") | Some("off") => 0.0,
+        Some(v) => v.parse::<f32>().ok().filter(|v| v.is_finite() && *v > 0.0).unwrap_or(0.0),
+    }
+}
+
+/// A switch that is on unless it is `0` or `off`.
+fn flag_parse(set: Option<&str>) -> bool {
+    !matches!(set.map(str::trim), Some("0") | Some("off"))
+}
+
+/// The reflections' stand-ins' default share of the estimate: on. (In the
+/// fork they are off or on by menu; here they act when the title's rays find
+/// nothing, and `0` or `off` in the switch turns each off.)
+const REFLECT_DEFAULT: f32 = 1.0;
+
+/// The share of the estimate the stand-in for the reflections of that
+/// surface takes (0: off): `DARNER_REFLECT_STANDIN` (opaque),
+/// `DARNER_REFLECT_GLASS`, `DARNER_REFLECT_WATER`. They need the estimate
+/// (`DARNER_AMBIENT=<share>`, not a constant).
+fn reflect_share(target: ReflectTarget) -> f32 {
+    static SHARES: OnceLock<[f32; 3]> = OnceLock::new();
+    if !matches!(set(), Set::Estimate(_)) {
+        return 0.0;
+    }
+    let shares = SHARES.get_or_init(|| {
+        let var = |name: &str| share_parse(std::env::var(name).ok().as_deref(), REFLECT_DEFAULT);
+        [var("DARNER_REFLECT_STANDIN"), var("DARNER_REFLECT_GLASS"), var("DARNER_REFLECT_WATER")]
+    });
+    match target {
+        ReflectTarget::Opaque => shares[0],
+        ReflectTarget::Glass => shares[1],
+        ReflectTarget::Water => shares[2],
+    }
+}
+
+/// `DARNER_AMBIENT_SECONDARY=<share>`: the secondary views' light (unset or
+/// `on`: 1; `0` or `off`: off; a positive number: that share).
+fn secondary_share() -> f32 {
+    static SHARE: OnceLock<f32> = OnceLock::new();
+    *SHARE.get_or_init(|| share_parse(std::env::var("DARNER_AMBIENT_SECONDARY").ok().as_deref(), 1.0))
+}
+
+/// `DARNER_REFLECT_RAYMISS=<share>`: the missed reflection rays' bound, right after
+/// `CS_RayMiss` and before the denoising (unset or `on`: 1; `0` or `off`: off).
+fn raymiss_share() -> f32 {
+    static SHARE: OnceLock<f32> = OnceLock::new();
+    *SHARE.get_or_init(|| share_parse(std::env::var("DARNER_REFLECT_RAYMISS").ok().as_deref(), REFLECT_DEFAULT))
+}
+
+/// `DARNER_AMBIENT_LIGHTS=<share>`: the off-screen local lights' share (unset or
+/// `on`: 1; `0` or `off`: off; a positive number: that strength).
+fn lights_share() -> f32 {
+    static SHARE: OnceLock<f32> = OnceLock::new();
+    *SHARE.get_or_init(|| share_parse(std::env::var("DARNER_AMBIENT_LIGHTS").ok().as_deref(), 1.0))
+}
+
+/// `DARNER_REFLECT_STANDIN_MOST` (the most a pixel reflects, times the
+/// estimate for its direction; 2) and `_LEAST` (what is darker than that
+/// times the estimate is raised to it; 0: never).
+fn reflect_most_least() -> (f32, f32) {
+    static BOUNDS: OnceLock<(f32, f32)> = OnceLock::new();
+    *BOUNDS.get_or_init(|| {
+        let var = |name: &str, default: f32| {
+            std::env::var(name).ok().and_then(|v| v.trim().parse::<f32>().ok()).filter(|v| v.is_finite() && *v >= 0.0).unwrap_or(default)
+        };
+        (var("DARNER_REFLECT_STANDIN_MOST", 2.0), var("DARNER_REFLECT_STANDIN_LEAST", 0.0))
+    })
+}
+
+/// `DARNER_REFLECT_SKYLIT` (on): a view counts as out of doors only where the
+/// title's own light is a fair part of its sky probe's.
+fn reflect_skylit() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| flag_parse(std::env::var("DARNER_REFLECT_SKYLIT").ok().as_deref()))
+}
+
+/// `DARNER_AMBIENT_LOCAL_GATE` (on): the outdoors and sky-lit gates are
+/// evaluated per place from the depth-aware smoothed local diffuse light
+/// (tunnel mouths, open garages, under bridges); off: whole-view median.
+fn local_gate() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| flag_parse(std::env::var("DARNER_AMBIENT_LOCAL_GATE").ok().as_deref()))
+}
+
 /// Whether the stand-in runs after the title's program of `role`: set, and
 /// the title's rays find nothing; or, with them, the band asked for, the
 /// estimate on and the program one of the diffuse light's ([`runs`]). With
 /// no stand-in set the builder is not asked (asking it can make its
 /// pipelines).
 pub(crate) fn on(role: Role) -> bool {
+    // The reflections' stand-in acts only where the title's rays find
+    // nothing (so with ray tracing on, software or hardware, nothing changes)
+    // and needs the estimate.
+    if let Role::Reflect(kind) = role {
+        return reflect_share(kind.target) > 0.0 && !crate::pipeline::rays_found();
+    }
+    if role == Role::Secondary {
+        return secondary_share() > 0.0 && matches!(set(), Set::Estimate(_)) && !crate::pipeline::rays_found();
+    }
+    if role == Role::Lights {
+        return lights_share() > 0.0 && matches!(set(), Set::Estimate(_)) && !crate::pipeline::rays_found();
+    }
     let set = set();
     if set == Set::Off && specular().is_none() {
         return false;
@@ -683,6 +893,9 @@ struct Pass {
     reflect: ID3D12PipelineState,
     /// `None`: it did not compile (the others stand all the same).
     bound: Option<ID3D12PipelineState>,
+    /// The reflections' stand-in's passes and buffers; `None`: they did not
+    /// compile or make (the diffuse light's stand-in stands all the same).
+    standin: Option<ReflectPass>,
     cells: ID3D12Resource,
     points: ID3D12Resource,
 }
@@ -690,6 +903,87 @@ struct Pass {
 unsafe impl Send for Pass {}
 // SAFETY: as above.
 unsafe impl Sync for Pass {}
+
+/// The reflections' stand-in's source (ported from ReVIctory-RDNA3,
+/// GPL-3.0-or-later): its own root signature, the cells and points of [`Pass`]
+/// as root views, and its own `stats` and `sky` buffers.
+const REFLECT_SOURCE: &str = include_str!("ambient_reflect.hlsl");
+/// Bytes of the probe's sums (the tally of the title's own light, its median,
+/// the sky probe's light) and of the points' sky shares (with the elevation
+/// bands and the local light, raw and smoothed: `PX * PY * 3 + BANDS` float4s).
+const STATS_BYTES: u64 = 256;
+const SKY_BYTES: u64 = (160 * 90 * 3 + 8) * 16;
+const EXTRA_BYTES: u64 = 128 + 32 * 32;
+/// Groups of the 160x90 points' passes (`[numthreads(8, 8, 1)]`).
+const POINT_GROUPS: [u32; 2] = [160u32.div_ceil(8), 90u32.div_ceil(8)];
+
+struct ReflectPass {
+    root: ID3D12RootSignature,
+    tally_raw: ID3D12PipelineState,
+    typical: ID3D12PipelineState,
+    secondary_u32: ID3D12PipelineState,
+    secondary_f32: ID3D12PipelineState,
+    secondary_f16: ID3D12PipelineState,
+    raymiss: ID3D12PipelineState,
+    gather_lights: ID3D12PipelineState,
+    add_lights: ID3D12PipelineState,
+    sky_share: ID3D12PipelineState,
+    sample_probe: ID3D12PipelineState,
+    mirror: ID3D12PipelineState,
+    stats: ID3D12Resource,
+    sky: ID3D12Resource,
+    /// The gathered off-screen lights (count at byte 76, then 32 bytes each from byte 128).
+    extra: ID3D12Resource,
+}
+
+fn make_reflect(device: &ID3D12Device, buffer: &impl Fn(u64) -> Option<ID3D12Resource>) -> windows::core::Result<ReflectPass> {
+    let mut root: Option<ID3D12RootSignature> = None;
+    let mut pipeline = |part: &str, entry| -> windows::core::Result<ID3D12PipelineState> {
+        let code = crate::host::compile(&format!("#define {part}
+{REFLECT_SOURCE}"), entry, s!("cs_5_1"))?;
+        // SAFETY: the root signature is inside the shader; plain creations.
+        unsafe {
+            if root.is_none() {
+                root = Some(device.CreateRootSignature(0, &code)?);
+            }
+            let desc = D3D12_COMPUTE_PIPELINE_STATE_DESC {
+                pRootSignature: std::mem::transmute_copy(&root),
+                CS: D3D12_SHADER_BYTECODE { pShaderBytecode: code.as_ptr().cast(), BytecodeLength: code.len() },
+                ..Default::default()
+            };
+            device.CreateComputePipelineState(&desc)
+        }
+    };
+    let typical = pipeline("TITLE", s!("typical"))?;
+    let tally_raw = pipeline("TALLY_RAW", s!("tally_raw"))?;
+    let sky_share = pipeline("SKY", s!("sky_share"))?;
+    let sample_probe = pipeline("SKY", s!("sample_probe"))?;
+    let mirror = pipeline("MIRROR", s!("mirror"))?;
+    let secondary_u32 = pipeline("SECONDARY_U32", s!("secondary_u32"))?;
+    let secondary_f32 = pipeline("SECONDARY_F32", s!("secondary_f32"))?;
+    let secondary_f16 = pipeline("SECONDARY_F16", s!("secondary_f16"))?;
+    let raymiss = pipeline("RAYMISS", s!("bound_raymiss"))?;
+    let gather_lights = pipeline("LIGHTS", s!("gather_lights"))?;
+    let add_lights = pipeline("ADD_LIGHTS", s!("add_lights"))?;
+    let made = |bytes| buffer(bytes).ok_or_else(windows::core::Error::empty);
+    Ok(ReflectPass {
+        root: root.ok_or_else(windows::core::Error::empty)?,
+        tally_raw,
+        typical,
+        secondary_u32,
+        secondary_f32,
+        secondary_f16,
+        raymiss,
+        gather_lights,
+        add_lights,
+        sky_share,
+        sample_probe,
+        mirror,
+        stats: made(STATS_BYTES)?,
+        sky: made(SKY_BYTES)?,
+        extra: made(EXTRA_BYTES)?,
+    })
+}
 
 fn make(device: &ID3D12Device, buffer: impl Fn(u64) -> Option<ID3D12Resource>) -> windows::core::Result<Pass> {
     let mut root: Option<ID3D12RootSignature> = None;
@@ -718,9 +1012,13 @@ fn make(device: &ID3D12Device, buffer: impl Fn(u64) -> Option<ID3D12Resource>) -
     let bound = pipeline("BOUND", s!("bound_light"))
         .inspect_err(|e| tracing::warn!(error = %e, "no stand-in for reflections without the scene's depth"))
         .ok();
+    let standin = make_reflect(device, &buffer)
+        .inspect_err(|e| tracing::warn!(error = %e, "no stand-in for the reflections (the indirect light's stands)"))
+        .ok();
     let made = |bytes| buffer(bytes).ok_or_else(windows::core::Error::empty);
     Ok(Pass {
         root: root.ok_or_else(windows::core::Error::empty)?,
+        standin,
         keep,
         mean,
         place,
@@ -936,6 +1234,10 @@ pub(crate) struct Views {
     pub(crate) slices: u32,
     /// The size of the depth (the image's but for [`Role::Miss`]).
     pub(crate) depth_size: [u32; 2],
+    /// For [`Role::Resolve`]: the diffuse light before the temporal history
+    /// ([`RAW_LIGHT`]), which the reflections' stand-in tallies the title's
+    /// own light from; none: that stand-in has no test of what is out of doors.
+    pub(crate) raw: Option<D3D12_GPU_DESCRIPTOR_HANDLE>,
 }
 
 /// For the line every ten seconds: what the stand-in for reflections did.
@@ -1095,11 +1397,334 @@ pub(crate) fn without_depth(list: &HostList, views: &Views) -> bool {
     true
 }
 
+/// The size of the picture the reflections' stand-in's inputs were made for
+/// (by [`reflect_after_resolve`]); 0: not made yet.
+static REFLECT_READY: Mutex<[u32; 2]> = Mutex::new([0; 2]);
+
+/// The root constants of the reflections' stand-in's passes: the share of the
+/// estimate, the most and the least (times the estimate for the direction), a
+/// picture of that size, the camera `[near, tan_y]` (as the estimate has it),
+/// whether the gates are per place, and whether the sky probe is read.
+fn reflect_words(share: f32, size: [u32; 2], skylit: bool) -> [u32; 15] {
+    let (most, least) = reflect_most_least();
+    let mut words = [0u32; 15];
+    // (The gate, 0: both out-of-doors rules count: sky in the view, and the title's light.)
+    for (to, v) in words.iter_mut().zip([share, 0.0, 0.0, 1.0, 0.1, 0.45]) {
+        *to = v.to_bits();
+    }
+    words[6] = size[0];
+    words[7] = size[1];
+    words[9] = most.to_bits();
+    words[10] = least.to_bits();
+    words[11] = u32::from(local_gate());
+    words[12] = reflect_shade().to_bits();
+    words[13] = if skylit { 1.0f32 } else { 0.0 }.to_bits();
+    words
+}
+
+/// `DARNER_REFLECT_SHADE=<strength>` (on: 1; `0` or `off`: off): out of doors, places darker
+/// than the view (under stairs, eaves) no longer reflect the open sky the missed rays return.
+fn reflect_shade() -> f32 {
+    static SHARE: OnceLock<f32> = OnceLock::new();
+    *SHARE.get_or_init(|| share_parse(std::env::var("DARNER_REFLECT_SHADE").ok().as_deref(), 1.0))
+}
+
+/// Binds the reflections' passes' root signature and what they read and write
+/// (`t0` depth, `t1` the raw light, `u0` the image, the probe cube `t2`).
+///
+/// # Safety
+/// An open list with the heap of the views set, and buffers the list keeps.
+unsafe fn bind_reflect(
+    l: &ID3D12GraphicsCommandList,
+    pass: &Pass,
+    r: &ReflectPass,
+    words: &[u32; 15],
+    [depth, raw, image, probe]: [D3D12_GPU_DESCRIPTOR_HANDLE; 4],
+) {
+    // SAFETY: as the caller says.
+    unsafe {
+        l.SetComputeRootSignature(&r.root);
+        l.SetComputeRoot32BitConstants(0, 15, words.as_ptr().cast(), 0);
+        l.SetComputeRootDescriptorTable(1, depth);
+        l.SetComputeRootDescriptorTable(2, raw);
+        l.SetComputeRootDescriptorTable(3, image);
+        l.SetComputeRootUnorderedAccessView(4, pass.cells.GetGPUVirtualAddress());
+        l.SetComputeRootUnorderedAccessView(5, pass.points.GetGPUVirtualAddress());
+        l.SetComputeRootUnorderedAccessView(6, r.stats.GetGPUVirtualAddress());
+        l.SetComputeRootUnorderedAccessView(7, r.sky.GetGPUVirtualAddress());
+        l.SetComputeRootDescriptorTable(8, probe);
+        l.SetComputeRootUnorderedAccessView(9, r.extra.GetGPUVirtualAddress());
+    }
+}
+
+/// After the diffuse light's raise, when the reflections' stand-in is on
+/// (the estimate set, the title's rays finding nothing, one of its switches
+/// above 0): the inputs of its bound. The title's own light, tallied by
+/// octaves of brightness at the 160x90 points from the light before the
+/// temporal history ([`Views::raw`]) and its median; the share of each
+/// point's surroundings that is sky (cells at the far plane), eight bands of
+/// height for it, and the depth-aware smoothed local light (all in `sky`).
+fn reflect_after_resolve(list: &HostList, pass: &Pass, views: &Views) {
+    let Some(r) = &pass.standin else { return };
+    let any = [ReflectTarget::Opaque, ReflectTarget::Glass, ReflectTarget::Water].iter().any(|t| reflect_share(*t) > 0.0);
+    if !any || crate::pipeline::rays_found() {
+        return;
+    }
+    let Some(raw) = views.raw else {
+        said_once("reflect-no-raw", || tracing::info!("no raw diffuse light among the resolve's tables: the stand-in for the reflections has no test of what is out of doors"));
+        return;
+    };
+    list.keep(&r.stats);
+    list.keep(&r.sky);
+    list.keep(&r.extra);
+    let words = reflect_words(1.0, views.size, false);
+    let [px, py] = POINT_GROUPS;
+    let l = &list.list;
+    // SAFETY: an open list with the heap of the views set; the title's resolve
+    // has used the depth and the raw light, and written the image; buffers the list keeps.
+    unsafe {
+        uav_barrier(l);
+        bind_reflect(l, pass, r, &words, [views.depth, raw, views.image, views.depth]);
+        l.SetPipelineState(&r.tally_raw);
+        l.Dispatch(px, py, 1);
+        uav_barrier(l);
+        l.SetPipelineState(&r.typical);
+        l.Dispatch(1, 1, 1);
+        l.SetPipelineState(&r.sky_share);
+        l.Dispatch(px, py, 1);
+        uav_barrier(l);
+    }
+    *REFLECT_READY.lock().unwrap_or_else(|e| e.into_inner()) = views.size;
+}
+
+/// Logs once per `key`.
+fn said_once(key: &'static str, say: impl FnOnce()) {
+    static SAID: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
+    let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
+    if !said.contains(&key) {
+        said.push(key);
+        say();
+    }
+}
+
+/// What the missed rays' bound reads and writes: `CS_RayMiss`'s rays' light (`out`), their depth
+/// and packed directions (the same size), the title's view constants, and the sky probe if the
+/// program's tables hold it.
+pub(crate) struct RayMissViews {
+    pub(crate) out: D3D12_GPU_DESCRIPTOR_HANDLE,
+    pub(crate) depth: D3D12_GPU_DESCRIPTOR_HANDLE,
+    pub(crate) meta: D3D12_GPU_DESCRIPTOR_HANDLE,
+    pub(crate) view: D3D12_GPU_DESCRIPTOR_HANDLE,
+    pub(crate) probe: Option<D3D12_GPU_DESCRIPTOR_HANDLE>,
+    pub(crate) size: [u32; 2],
+}
+
+/// After `CS_RayMiss` (before the title's denoising): what a ray that found
+/// nothing carries is no more than `most` times the light the estimate has for
+/// the ray's own direction (from its packed octahedral world direction and
+/// the view constants), except where the sky is seen that way and in a view out of
+/// doors. Also reads the title's sky probe, if its tables hold it, for the
+/// sky-lit test.
+pub(crate) fn after_raymiss(list: &HostList, views: &RayMissViews) -> bool {
+    let share = raymiss_share();
+    if share <= 0.0 || crate::pipeline::rays_found() || !matches!(set(), Set::Estimate(_)) {
+        return false;
+    }
+    let Some(pass) = pass() else { return false };
+    let Some(r) = &pass.standin else { return false };
+    if *REFLECT_READY.lock().unwrap_or_else(|e| e.into_inner()) == [0; 2] {
+        return false;
+    }
+    let skylit = reflect_skylit() && views.probe.is_some();
+    said_once("raymiss-on", || tracing::info!(size = ?views.size, share, skylit, "a stand-in bounding the missed reflection rays (DARNER_REFLECT_RAYMISS)"));
+    list.keep(&pass.cells);
+    list.keep(&pass.points);
+    list.keep(&r.stats);
+    list.keep(&r.sky);
+    list.keep(&r.extra);
+    let words = reflect_words(share, views.size, skylit);
+    let l = &list.list;
+    // SAFETY: an open list with the heap of the views set; the title's program has just
+    // written the image through its view and read the others through theirs; buffers the list keeps.
+    unsafe {
+        uav_barrier(l);
+        if let Some(probe) = views.probe {
+            bind_reflect(l, pass, r, &words, [views.depth, views.depth, views.out, probe]);
+            l.SetPipelineState(&r.sample_probe);
+            l.Dispatch(1, 1, 1);
+            uav_barrier(l);
+        }
+        bind_reflect(l, pass, r, &words, [views.depth, views.meta, views.out, views.view]);
+        l.SetPipelineState(&r.raymiss);
+        l.Dispatch(views.size[0].div_ceil(8), views.size[1].div_ceil(8), 1);
+        uav_barrier(l);
+    }
+    true
+}
+
+/// Whether the off-screen local lights have been gathered ([`after_lights`]) once.
+static LIGHTS_READY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// After `CS_ShadowTileBalanceRTCost`: the nearby local lights that are off
+/// screen or behind the camera (the lamps in view are in the radiance cells
+/// already), at most 32, in view space, from the title's uploaded light list,
+/// its colours and its view constants (as raw buffer views at `views`:
+/// [`LIGHT_LIST`], [`LIGHT_COLORS`], [`VIEW_LIGHTS`]). [`Role::Resolve`]'s next
+/// run adds them into the points.
+pub(crate) fn after_lights(list: &HostList, [lights, colors, view]: [D3D12_GPU_DESCRIPTOR_HANDLE; 3]) -> bool {
+    if lights_share() <= 0.0 || crate::pipeline::rays_found() || !matches!(set(), Set::Estimate(_)) {
+        return false;
+    }
+    let Some(pass) = pass() else { return false };
+    let Some(r) = &pass.standin else { return false };
+    said_once("lights-on", || tracing::info!(share = lights_share(), "a stand-in gathering the off-screen local lights (DARNER_AMBIENT_LIGHTS)"));
+    list.keep(&pass.cells);
+    list.keep(&pass.points);
+    list.keep(&r.stats);
+    list.keep(&r.sky);
+    list.keep(&r.extra);
+    let words = [0u32; 15];
+    let l = &list.list;
+    // SAFETY: an open list with the heap of the views set; the title's program has just
+    // read the buffers through their views, and this pass only reads them and writes `extra`
+    // (the image view given is a filler it does not touch); buffers the list keeps.
+    unsafe {
+        bind_reflect(l, pass, r, &words, [lights, colors, lights, view]);
+        l.SetPipelineState(&r.gather_lights);
+        l.Dispatch(1, 1, 1);
+        uav_barrier(l);
+    }
+    LIGHTS_READY.store(true, AtomicOrdering::Relaxed);
+    true
+}
+
+/// What the secondary views' light reads and writes: the image the title's
+/// program wrote (R9G9B9E5 as 32-bit integers when `format` is 42, else
+/// colour: 26 R11G11B10, 10 R16G16B16A16 float) and the depth, same size.
+pub(crate) struct SecondaryViews {
+    pub(crate) image: D3D12_GPU_DESCRIPTOR_HANDLE,
+    pub(crate) depth: D3D12_GPU_DESCRIPTOR_HANDLE,
+    pub(crate) format: u32,
+    pub(crate) size: [u32; 2],
+}
+
+/// After `CS_ApplyProbeIrradiance` (pause menu, wardrobe, mirrors: views the
+/// screen probes do not run in): depth-based crease shade and the room's slow
+/// mean as fill for black probe misses, and the sky's blue spikes indoors
+/// bounded. Needs the estimate's cells (the slow mean) from the main view.
+pub(crate) fn after_secondary(list: &HostList, views: &SecondaryViews) -> bool {
+    let share = secondary_share();
+    if share <= 0.0 || crate::pipeline::rays_found() || !matches!(set(), Set::Estimate(_)) {
+        return false;
+    }
+    let Some(pass) = pass() else { return false };
+    let Some(r) = &pass.standin else { return false };
+    if !KEPT.load(AtomicOrdering::Relaxed) {
+        return false;
+    }
+    let pso = match views.format {
+        42 => &r.secondary_u32,
+        26 => &r.secondary_f32,
+        10 => &r.secondary_f16,
+        _ => return false,
+    };
+    said_once("secondary-on", || tracing::info!(size = ?views.size, format = views.format, share, "a stand-in for the light of the secondary views (DARNER_AMBIENT_SECONDARY)"));
+    list.keep(&pass.cells);
+    list.keep(&pass.points);
+    list.keep(&r.stats);
+    list.keep(&r.sky);
+    list.keep(&r.extra);
+    let [strength, radius] = shade();
+    let mut words = [0u32; 15];
+    for (to, v) in words.iter_mut().zip([share, 0.0, strength, radius, 0.1, 0.45]) {
+        *to = v.to_bits();
+    }
+    words[6] = views.size[0];
+    words[7] = views.size[1];
+    let l = &list.list;
+    // SAFETY: an open list with the heap of the views set; the title's program
+    // has just written the image through its view and read the depth through its;
+    // buffers the list keeps.
+    unsafe {
+        uav_barrier(l);
+        bind_reflect(l, pass, r, &words, [views.depth, views.depth, views.image, views.depth]);
+        l.SetPipelineState(pso);
+        l.Dispatch(views.size[0].div_ceil(8), views.size[1].div_ceil(8), 1);
+        uav_barrier(l);
+    }
+    true
+}
+
+/// What the reflections' stand-in reads and writes: the image the title's
+/// reflection resolve wrote (R9G9B9E5 as 32-bit integers) and the surface's
+/// depth, as views in the heap the list has set; the title's sky probe if the
+/// program's tables hold it.
+pub(crate) struct ReflectViews {
+    pub(crate) image: D3D12_GPU_DESCRIPTOR_HANDLE,
+    pub(crate) depth: D3D12_GPU_DESCRIPTOR_HANDLE,
+    pub(crate) probe: Option<D3D12_GPU_DESCRIPTOR_HANDLE>,
+    /// The size of the image (and of the depth).
+    pub(crate) size: [u32; 2],
+}
+
+/// After a reflections' resolve of the title (`kind`): what each pixel
+/// reflects is no more than `most` times the light the estimate has for the
+/// reflected direction (at least `least` times it), except where the sky is
+/// seen that way and in a view out of doors, where the title's value stays.
+/// Replaces the list's compute root signature and pipeline; false if it
+/// recorded nothing (the inputs [`reflect_after_resolve`] makes are not there
+/// for this picture's size yet).
+pub(crate) fn after_reflect(list: &HostList, kind: ReflectKind, views: &ReflectViews) -> bool {
+    let share = reflect_share(kind.target);
+    if share <= 0.0 || crate::pipeline::rays_found() {
+        return false;
+    }
+    let Some(pass) = pass() else { return false };
+    let Some(r) = &pass.standin else { return false };
+    if views.size != *REFLECT_READY.lock().unwrap_or_else(|e| e.into_inner()) {
+        said_once("reflect-size", || tracing::info!(size = ?views.size, "no stand-in for the reflections yet: the estimate's inputs are not made, or are another size than the reflections'"));
+        return false;
+    }
+    let skylit = reflect_skylit() && views.probe.is_some();
+    said_once("reflect-on", || {
+        tracing::info!(?kind, share, size = ?views.size, skylit, local_gate = local_gate(), "a stand-in for the reflections (DARNER_REFLECT_STANDIN, _GLASS, _WATER)");
+    });
+    list.keep(&pass.cells);
+    list.keep(&pass.points);
+    list.keep(&r.stats);
+    list.keep(&r.sky);
+    list.keep(&r.extra);
+    let words = reflect_words(share, views.size, skylit);
+    let probe = views.probe.unwrap_or(views.depth);
+    let l = &list.list;
+    // SAFETY: an open list with the heap of the views set; the title's resolve
+    // has just written the image through its view and read the depth through
+    // its; buffers the list keeps.
+    unsafe {
+        uav_barrier(l);
+        bind_reflect(l, pass, r, &words, [views.depth, views.depth, views.image, probe]);
+        // The sky probe's light (the opaque resolve's: glass and water use the last).
+        if kind.target == ReflectTarget::Opaque && views.probe.is_some() {
+            l.SetPipelineState(&r.sample_probe);
+            l.Dispatch(1, 1, 1);
+            uav_barrier(l);
+        }
+        l.SetPipelineState(&r.mirror);
+        l.Dispatch(views.size[0].div_ceil(8), views.size[1].div_ceil(8), 1);
+        uav_barrier(l);
+    }
+    true
+}
+
 /// After the title's program of that role, in `list` with the program's view
 /// heap set. Replaces the list's compute root signature and pipeline; false
 /// if it recorded nothing.
 pub(crate) fn after(list: &HostList, role: Role, views: &Views) -> bool {
     use std::sync::atomic::Ordering;
+    // (The reflections' resolves and the secondary views are [`after_reflect`]'s and [`after_secondary`]'s.)
+    if matches!(role, Role::Reflect(_) | Role::Secondary | Role::Lights) {
+        return false;
+    }
     let Some(pass) = pass() else {
         return false;
     };
@@ -1177,9 +1802,31 @@ pub(crate) fn after(list: &HostList, role: Role, views: &Views) -> bool {
                     run(&pass.place, 8, 9, 1);
                     run(&pass.gather, 20, 45, 1);
                     GATHERED.store(true, Ordering::Relaxed);
+                    if LIGHTS_READY.load(Ordering::Relaxed) && lights_share() > 0.0 && !crate::pipeline::rays_found() {
+                        if let Some(r) = &pass.standin {
+                            // The lamps behind the camera, added into the points; then the
+                            // diffuse light's own bindings again.
+                            list.keep(&r.extra);
+                            let lw = reflect_words(lights_share(), views.size, false);
+                            bind_reflect(l, pass, r, &lw, [views.depth, views.depth, views.image, views.depth]);
+                            l.SetPipelineState(&r.add_lights);
+                            l.Dispatch(POINT_GROUPS[0], POINT_GROUPS[1], 1);
+                            uav_barrier(l);
+                            l.SetComputeRootSignature(&pass.root);
+                            l.SetComputeRoot32BitConstants(0, WORDS as u32, words.as_ptr().cast(), 0);
+                            l.SetComputeRootDescriptorTable(1, views.depth);
+                            l.SetComputeRootDescriptorTable(2, views.image);
+                            l.SetComputeRootUnorderedAccessView(3, pass.cells.GetGPUVirtualAddress());
+                            l.SetComputeRootUnorderedAccessView(4, pass.points.GetGPUVirtualAddress());
+                        }
+                    }
                 }
                 run(&pass.raise, views.size[0].div_ceil(8), views.size[1].div_ceil(8), 1);
+                if constant == 0.0 {
+                    reflect_after_resolve(list, pass, views);
+                }
             }
+            Role::Reflect(_) | Role::Secondary | Role::Lights => unreachable!("returned above"),
             Role::Miss => {
                 // The points afresh, from this frame's depth: the diffuse
                 // stand-in makes them later in the frame.
@@ -1435,6 +2082,72 @@ mod tests {
         assert_eq!(role(b"..CS_RayMiss_de6b91a6_Wrapped.."), Some(Role::Miss));
         assert_eq!(role(b"..CS_RayMiss_Volumetrics_3c5d8c00_Wrapped.."), None);
         assert_eq!(role(b"..CS_ScreenProbe_RayMiss_80a88544_Wrapped.."), None);
+        let reflect = |target, slots, depth| Some(Role::Reflect(ReflectKind { target, slots, depth }));
+        assert_eq!(
+            role(b"..CS_TemporalResolve2_Opaque_FrameStatistics_1234.."),
+            reflect(ReflectTarget::Opaque, REFLECTED, REFLECT_DEPTH)
+        );
+        assert_eq!(role(b"..CS_ApplyProbeIrradiance_ab.."), Some(Role::Secondary));
+        assert_eq!(role(b"CS_ShadowTileBalanceRTCost_cd"), Some(Role::Lights));
+        assert_eq!(role(b"CS_TemporalResolve1_Alpha_ab"), reflect(ReflectTarget::Glass, REFLECTED_1, REFLECT_DEPTH));
+        assert_eq!(role(b"CS_TemporalResolve2_Water_ab"), reflect(ReflectTarget::Water, REFLECTED, WATER_DEPTH));
+        assert_eq!(
+            role(b"CS_TemporalResolveWater_ab"),
+            reflect(ReflectTarget::Water, REFLECTED_WATER_PLAIN, WATER_DEPTH)
+        );
+    }
+
+    #[test]
+    fn reflect_settings() {
+        // On unless turned off; a number is a share; garbage is off.
+        assert_eq!(share_parse(None, 1.0), 1.0);
+        assert_eq!(share_parse(Some(""), 1.0), 1.0);
+        assert_eq!(share_parse(Some("on"), 1.0), 1.0);
+        assert_eq!(share_parse(Some("off"), 1.0), 0.0);
+        assert_eq!(share_parse(Some("0"), 1.0), 0.0);
+        assert_eq!(share_parse(Some("0.5"), 1.0), 0.5);
+        assert_eq!(share_parse(Some("-2"), 1.0), 0.0);
+        assert_eq!(share_parse(Some("x"), 1.0), 0.0);
+        assert!(flag_parse(None) && flag_parse(Some("1")) && !flag_parse(Some("0")) && !flag_parse(Some("off")));
+        // The root constants: share, gate 0, near and tan_y as the estimate has them, size, most, least.
+        let words = reflect_words(0.5, [1280, 720], true);
+        assert_eq!(f32::from_bits(words[0]), 0.5);
+        assert_eq!(f32::from_bits(words[1]), 0.0);
+        assert_eq!((f32::from_bits(words[4]), f32::from_bits(words[5])), (0.1, 0.45));
+        assert_eq!((words[6], words[7]), (1280, 720));
+        assert_eq!(f32::from_bits(words[13]), 1.0);
+        assert_eq!(f32::from_bits(reflect_words(1.0, [1, 1], false)[13]), 0.0);
+        // The constants agree with the source's cbuffer (15 words, `most` 9, `air` as least 10).
+        assert!(REFLECT_SOURCE.contains("RootConstants(num32BitConstants=15, b0)"));
+        let start = REFLECT_SOURCE.find("cbuffer Set").expect("the cbuffer");
+        let block = &REFLECT_SOURCE[start..start + REFLECT_SOURCE[start..].find("};").expect("its end")];
+        let block = &block[block.find('{').expect("its start") + 1..];
+        let names: Vec<&str> =
+            block.split(';').map(str::trim).filter(|d| !d.is_empty()).map(|d| d.rsplit(' ').next().unwrap_or(d)).collect();
+        assert_eq!((names.len(), names[9], names[10], names[11], names[13]), (15, "most", "air", "probe", "fresh"));
+    }
+
+    #[test]
+    fn the_reflect_passes_compile() {
+        let passes = [
+            ("TITLE", s!("tally")),
+            ("TITLE", s!("typical")),
+            ("TALLY_RAW", s!("tally_raw")),
+            ("SKY", s!("sky_share")),
+            ("SKY", s!("sample_probe")),
+            ("MIRROR", s!("mirror")),
+            ("SECONDARY_U32", s!("secondary_u32")),
+            ("SECONDARY_F32", s!("secondary_f32")),
+            ("SECONDARY_F16", s!("secondary_f16")),
+            ("RAYMISS", s!("bound_raymiss")),
+            ("LIGHTS", s!("gather_lights")),
+            ("ADD_LIGHTS", s!("add_lights")),
+        ];
+        for (part, entry) in passes {
+            let code = crate::host::compile(&format!("#define {part}
+{REFLECT_SOURCE}"), entry, s!("cs_5_1"));
+            assert!(code.is_ok(), "{part}: {:?}", code.err());
+        }
     }
 
     /// The keep and raise as they act on the light, frame after frame, for

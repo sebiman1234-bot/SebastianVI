@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_F3, VK_F7, VK_F8};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_CONTROL, VK_F3, VK_F8, VK_SHIFT};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CURSOR_SHOWING, CURSORINFO, GetCursorInfo, GetForegroundWindow, GetWindowThreadProcessId,
 };
@@ -241,6 +241,23 @@ pub(super) fn shown() -> &'static AtomicBool {
     SHOWN.get_or_init(|| AtomicBool::new(asked()))
 }
 
+/// F3: the full panel, then the small frame-rate line, then nothing, then the panel again.
+fn cycle() {
+    let line = super::menu::fps_line_on();
+    let (panel, small) = next(shown().load(Ordering::Relaxed), line.load(Ordering::Relaxed));
+    line.store(small, Ordering::Relaxed);
+    shown().store(panel, Ordering::Relaxed);
+}
+
+/// The state after F3, as (panel, line): panel -> line -> nothing -> panel.
+fn next(panel: bool, line: bool) -> (bool, bool) {
+    match (panel, line) {
+        (true, _) => (false, true),
+        (false, true) => (false, false),
+        (false, false) => (true, false),
+    }
+}
+
 /// F3 was pressed since the last call, with one of our windows in front.
 fn pressed() -> bool {
     static DOWN: AtomicBool = AtomicBool::new(false);
@@ -265,29 +282,23 @@ fn watch_f3() {
         let _ = std::thread::Builder::new().name("panel keys".into()).spawn(|| loop {
             std::thread::sleep(Duration::from_millis(10));
             if pressed() {
-                shown().fetch_xor(true, Ordering::Relaxed);
+                cycle();
             }
         });
     });
 }
 
-/// F8 or F7 was pressed since the last call, with one of our windows in
-/// front: the flush it asks for (`crate::resource::ask_flush`).
+/// Shift+F8 (soft) or Ctrl+Shift+F8 (hard) was pressed since the last call, with one of our
+/// windows in front: the flush it asks for (`crate::resource::ask_flush`). Plain F8 and F7 open
+/// the GHST trainer (from a SebastianVI player's DLSS-Trainer package), so they flush nothing.
 fn flush_pressed() -> Option<u8> {
-    static DOWN: [AtomicBool; 2] = [const { AtomicBool::new(false) }; 2];
-    let mut asked = None;
-    let keys = [
-        (VK_F8, crate::resource::FLUSH_SOFT),
-        (VK_F7, crate::resource::FLUSH_HARD),
-    ];
-    for (was, (key, kind)) in DOWN.iter().zip(keys) {
-        // SAFETY: a plain query.
-        let down = unsafe { GetAsyncKeyState(i32::from(key)) } < 0;
-        if !was.swap(down, Ordering::Relaxed) && down {
-            asked = Some(kind);
-        }
-    }
-    let kind = asked?;
+    static DOWN: AtomicBool = AtomicBool::new(false);
+    // SAFETY: plain queries.
+    let (down, shift, ctrl) = unsafe {
+        (GetAsyncKeyState(i32::from(VK_F8)) < 0, GetAsyncKeyState(i32::from(VK_SHIFT)) < 0, GetAsyncKeyState(i32::from(VK_CONTROL)) < 0)
+    };
+    let pressed = !DOWN.swap(down, Ordering::Relaxed) && down && shift;
+    let kind = pressed.then_some(if ctrl { crate::resource::FLUSH_HARD } else { crate::resource::FLUSH_SOFT })?;
     let mut process = 0;
     // SAFETY: plain queries; room for the answer.
     unsafe { GetWindowThreadProcessId(GetForegroundWindow(), &mut process) };
@@ -1388,7 +1399,7 @@ impl Notice {
             start.push(String::new());
         }
         let lines: Vec<String> =
-            start.into_iter().chain(warmup).chain(crate::streamline::notice()).map(|l| l.to_ascii_uppercase()).collect();
+            start.into_iter().chain(warmup).map(|l| l.to_ascii_uppercase()).collect();
         let columns = lines.iter().map(|l| l.chars().count() as u32).max().unwrap_or(0).min(NOTICE_COLUMNS);
         let kind = Kind::Notice(columns, lines.len() as u32);
         Notice { done: lines.is_empty(), lines, kind, since: None, buffers: None, written: false }
@@ -1625,6 +1636,8 @@ pub(super) struct Advisor {
     /// from when it is first drawn, whether it is asked for.
     first: bool,
     first_since: Option<Instant>,
+    /// How many card and frame generation lines (F2 only) the picture was made with.
+    gpu_lines: usize,
 }
 
 impl Advisor {
@@ -1644,6 +1657,7 @@ impl Advisor {
             failed: false,
             first: first_start_of_build(),
             first_since: None,
+            gpu_lines: 0,
         }
     }
 
@@ -1722,8 +1736,15 @@ impl Advisor {
         format: DXGI_FORMAT,
         notice: bool,
     ) {
-        if notice || !self.on() || self.lines.is_empty() || self.failed {
+        // The card and frame generation lines (no longer the start notice's): only on F2.
+        let f2 = advisor_shown().load(Ordering::Relaxed);
+        let gpu: Vec<String> = if f2 { crate::streamline::notice().into_iter().map(|l| l.to_ascii_uppercase()).collect() } else { Vec::new() };
+        if notice || !self.on() || (self.lines.is_empty() && gpu.is_empty()) || self.failed {
             return;
+        }
+        if gpu.len() != self.gpu_lines {
+            self.gpu_lines = gpu.len();
+            self.changed = true;
         }
         if self.first && self.first_since.is_none() {
             self.first_since = Some(Instant::now());
@@ -1739,7 +1760,8 @@ impl Advisor {
         }
         let Some(buffers) = &mut self.buffers else { return };
         if std::mem::take(&mut self.changed) {
-            let mut lines = self.lines.clone();
+            let mut lines = gpu;
+            lines.extend(self.lines.iter().cloned());
             lines.truncate(ADVICE_LINES);
             if self.first && !advisor_shown().load(Ordering::Relaxed) {
                 lines.extend(FIRST_START.map(str::to_owned));
@@ -1771,6 +1793,17 @@ mod tests {
     /// A panel re-shown within a second starts its window over: the hidden
     /// gap is not a frame time (`LONGEST` printed about a second), and the
     /// counters are not spread over it.
+    #[test]
+    fn f3_cycles_panel_line_nothing() {
+        let mut state = (true, false);
+        let mut seen = Vec::new();
+        for _ in 0..4 {
+            state = next(state.0, state.1);
+            seen.push(state);
+        }
+        assert_eq!(seen, [(false, true), (false, false), (true, false), (false, true)]);
+    }
+
     #[test]
     fn a_re_shown_panel_starts_its_window_over() {
         let was = shown().load(Ordering::Relaxed);

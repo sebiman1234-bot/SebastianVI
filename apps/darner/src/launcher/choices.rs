@@ -56,7 +56,7 @@ pub(super) struct Choices {
 /// The PC icons mod that was a switch of its own before the mod loader: on unless that was off.
 const MIGRATED: &str = "pc-icons-v3";
 /// The shipped mods a fresh install starts with (the others are installed, off).
-const DEFAULT_ON: [&str; 3] = ["pc-icons-v3", "pc-menus", "console-mod"];
+const DEFAULT_ON: [&str; 2] = ["pc-icons-v3", "pc-menus"];
 
 /// Mouse sensitivity steps: 0.25 to 3.0.
 pub(super) const SENS_STEPS: usize = 12;
@@ -69,28 +69,50 @@ fn sens_step(text: &str) -> Option<usize> {
 }
 
 /// The engine's upscaling modes (`DARNER_DLSS_MODE`, which AMD's PC upscaler takes too) and
-/// their names; the first is no PC upscaler.
-pub(super) const PROFILES: [(&str, &str); 4] = [
+/// their names; the first is no PC upscaler. From [`DLSS_FROM`] on, NVIDIA's DLSS upscaler
+/// in that mode (`DARNER_MENU_FG_TYPE=dlss`, the mode as F1's `DARNER_MENU_DLSS`), for
+/// GeForce RTX cards, where FSR 4 does not run.
+pub(super) const PROFILES: [(&str, &str); 8] = [
     ("off", "Native (game's own anti-aliasing)"),
     ("quality", "FSR 4 Quality"),
     ("balanced", "FSR 4 Balanced"),
     ("performance", "FSR 4 Performance"),
+    ("quality", "DLSS Quality"),
+    ("balanced", "DLSS Balanced"),
+    ("performance", "DLSS Performance"),
+    ("ultraperformance", "DLSS Ultra Performance"),
 ];
+/// The first DLSS profile of [`PROFILES`]; the ones before it (but the first) are FSR 4's.
+pub(super) const DLSS_FROM: usize = 4;
+
+/// Whether profile `idx` is one of FSR 4's.
+pub(super) fn is_fsr4(idx: usize) -> bool {
+    (1..DLSS_FROM).contains(&idx)
+}
+
+/// Whether profile `idx` is one of DLSS's.
+pub(super) fn is_dlss(idx: usize) -> bool {
+    (DLSS_FROM..PROFILES.len()).contains(&idx)
+}
+
+/// F1's key for the DLSS mode, which the start reads (`play::settings`).
+const DLSS_KEY: &str = "DARNER_MENU_DLSS";
 /// The engine's resolutions (`DARNER_MENU_RES`), the height of their picture and their names;
 /// the second is the default.
 pub(super) const OUTPUTS: [(&str, u32, &str); 3] =
     [("1080to1440", 1440, "1440p from a 1080p scene"), ("1440", 1440, "1440p / 2K (2560x1440)"), ("4k", 2160, "4K (3840x2160)")];
 
 /// The profile `idx` named with the scene height it upscales from to the output height:
-/// Quality 2/3, Balanced 1/1.7, Performance 1/2, truncated.
+/// Quality 2/3, Balanced 1/1.7, Performance 1/2, Ultra Performance 1/3, truncated.
 pub(super) fn profile_label(idx: usize, output: u32) -> String {
     let from = match idx {
-        1 => output * 2 / 3,
-        2 => output * 10 / 17,
-        3 => output / 2,
+        1 | 4 => output * 2 / 3,
+        2 | 5 => output * 10 / 17,
+        3 | 6 => output / 2,
+        7 => output / 3,
         _ => return PROFILES[0].1.to_owned(),
     };
-    format!("{} ({from}p \u{2192} {output}p)", PROFILES[idx.min(3)].1)
+    format!("{} ({from}p \u{2192} {output}p)", PROFILES[idx].1)
 }
 pub(super) const CAPS: [(&str, &str); 4] =
     [("33.333", "30 fps"), ("25.000", "40 fps"), ("16.667", "60 fps"), ("0.000", "Uncapped")];
@@ -199,9 +221,16 @@ impl Choices {
         }
         if let Some(kind) = get("DARNER_MENU_FG_TYPE") {
             // (Another kind picked in F1, DLSS's or FSR 3: no PC upscaler of ours.)
-            c.fsr = if kind == "fsr4" { get(UPSCALE).and_then(|m| PROFILES.iter().position(|(k, _)| *k == m)).filter(|at| *at != 0).unwrap_or(1) } else { 0 };
+            c.fsr = if kind == "fsr4" { get(UPSCALE).and_then(|m| PROFILES[..DLSS_FROM].iter().position(|(k, _)| *k == m)).filter(|at| *at != 0).unwrap_or(1) } else { 0 };
             if kind != "fsr4" {
                 c.fg_kind = kind.to_owned();
+            }
+            // DLSS's kind with one of the upscaling modes (from here or F1): that DLSS profile.
+            // DLAA, off or no mode saved stay "Native", as before.
+            if kind == "dlss"
+                && let Some(at) = get(DLSS_KEY).and_then(|m| PROFILES[DLSS_FROM..].iter().position(|(k, _)| *k == m))
+            {
+                c.fsr = DLSS_FROM + at;
             }
         }
         if let Some(n) = get("DARNER_MENU_FRAMEGEN") {
@@ -253,17 +282,25 @@ impl Choices {
     /// The engine's file (`old`, which F1 may have written) with the picture chosen here;
     /// its other lines stay.
     pub(super) fn engine(&self, old: &str) -> String {
-        let pc_fsr = self.fsr != 0;
+        let fsr = self.fsr.min(PROFILES.len() - 1);
+        let (pc_fsr, dlss) = (is_fsr4(fsr), is_dlss(fsr));
         let mut text = with_line(old, "DARNER_MENU_RES", OUTPUTS[self.output.min(OUTPUTS.len() - 1)].0);
-        // FSR 4's kind is what turns the PC upscaler on in this engine. Off, the kind chosen
-        // here (`fg_kind`), else another picked in F1 (DLSS's, FSR 3's), is left as it is.
+        // FSR 4's kind is what turns the PC upscaler on in this engine, DLSS's (with its mode)
+        // DLSS's upscaler. Native, the kind chosen here (`fg_kind`), else another picked in F1
+        // (DLSS's, FSR 3's), is left as it is.
         let kept = (!self.fg_kind.is_empty()).then(|| self.fg_kind.clone()).or_else(|| lines(old).get("DARNER_MENU_FG_TYPE").cloned());
-        let kind = kept.filter(|k| !pc_fsr && k != "fsr4");
+        let kind = if dlss { Some("dlss".to_owned()) } else { kept.filter(|k| !pc_fsr && k != "fsr4") };
         text = with_line(&text, "DARNER_MENU_FG_TYPE", if pc_fsr { "fsr4" } else { kind.as_deref().unwrap_or("auto") });
+        if dlss {
+            text = with_line(&text, DLSS_KEY, PROFILES[fsr].0);
+        } else if lines(old).get(DLSS_KEY).is_some_and(|m| PROFILES[DLSS_FROM..].iter().any(|(k, _)| k == m)) {
+            // Away from a DLSS profile: the game's own picture, as "Native" says (F1's DLAA stays).
+            text = with_line(&text, DLSS_KEY, "off");
+        }
         // DLSS's and FSR 3's frame generation run without the PC upscaler; the engine itself
         // leaves them off where NVIDIA's files (or the DLSS upscaling FSR 3 rides on) are missing.
         let fg_runs = pc_fsr || matches!(kind.as_deref(), Some("dlss" | "fsr"));
-        text = with_line(&text, UPSCALE, PROFILES[self.fsr.min(PROFILES.len() - 1)].0);
+        text = with_line(&text, UPSCALE, if pc_fsr { PROFILES[fsr].0 } else { "off" });
         text = with_line(&text, "DARNER_MENU_FRAMEGEN", if self.framegen && fg_runs { "2" } else { "0" });
         text = with_line(&text, "DARNER_MENU_FPS", &fps_of(&self.cap).to_string());
         text = with_line(&text, "DARNER_MENU_CONSOLE", if self.series_s { "series-s" } else { "series-x" });
@@ -285,8 +322,9 @@ impl Choices {
         let mut out = BTreeMap::new();
         let mut set = |k: &str, v: &str| out.insert(k.to_owned(), v.to_owned());
         // The PC upscaler's mode (the engine's own default is quality).
-        if self.fsr != 0 && !self.series_s {
-            set("DARNER_DLSS_MODE", PROFILES[self.fsr.min(PROFILES.len() - 1)].0);
+        // (DLSS's profiles: the start takes the mode from `DARNER_MENU_DLSS`, which `engine` writes.)
+        if is_fsr4(self.fsr) && !self.series_s {
+            set("DARNER_DLSS_MODE", PROFILES[self.fsr].0);
         }
         if self.skip_intro {
             set("DARNER_SKIP_BINK", "1");
@@ -377,6 +415,45 @@ mod tests {
         assert_eq!((f1.ray_tracing, f1.hardware_rt, f1.cap.as_str(), f1.fsr), (true, true, "33.333", 0));
         let e = lines(&f1.engine("DARNER_MENU_FG_TYPE=dlss\n"));
         assert_eq!((e["DARNER_MENU_RT"].as_str(), e["DARNER_MENU_FG_TYPE"].as_str()), ("hardware", "dlss"));
+    }
+
+    #[test]
+    fn dlss_profiles_come_after_fsr_4s_and_map_onto_f1s_dlss_mode() {
+        let arrow = '\u{2192}';
+        let labels = (DLSS_FROM..PROFILES.len()).map(|i| profile_label(i, 1440)).collect::<Vec<_>>();
+        assert_eq!(
+            labels,
+            [
+                format!("DLSS Quality (960p {arrow} 1440p)"),
+                format!("DLSS Balanced (847p {arrow} 1440p)"),
+                format!("DLSS Performance (720p {arrow} 1440p)"),
+                format!("DLSS Ultra Performance (480p {arrow} 1440p)"),
+            ]
+        );
+        for (fsr, mode) in [(4, "quality"), (5, "balanced"), (6, "performance"), (7, "ultraperformance")] {
+            let c = Choices { fsr, fg_kind: "dlss".into(), ..Choices::default() };
+            let text = c.engine("DARNER_MENU_FG_TYPE=fsr4\nDARNER_MENU_PC_UPSCALE=balanced\n");
+            let e = lines(&text);
+            assert_eq!((e["DARNER_MENU_FG_TYPE"].as_str(), e["DARNER_MENU_DLSS"].as_str()), ("dlss", mode));
+            assert_eq!((e["DARNER_MENU_PC_UPSCALE"].as_str(), e["DARNER_MENU_FRAMEGEN"].as_str()), ("off", "2"));
+            // The start takes DLSS's mode from the file, not as FSR 4's PC upscaler.
+            assert!(!c.settings().contains_key("DARNER_DLSS_MODE"));
+            assert_eq!(Choices::read("", "", &text), c);
+            // Picked with FSR 4's kind kept from before: still DLSS's.
+            assert_eq!(lines(&Choices { fg_kind: String::new(), ..c.clone() }.engine(&text))["DARNER_MENU_FG_TYPE"], "dlss");
+            // Back to Native: the game's own picture, DLSS's upscaler off.
+            let native = Choices { fsr: 0, ..c.clone() }.engine(&text);
+            assert_eq!(lines(&native)["DARNER_MENU_DLSS"], "off");
+            assert_eq!(Choices::read("", "", &native).fsr, 0);
+            // And FSR 4 Quality from there.
+            let fsr4 = lines(&Choices { fsr: 1, ..c }.engine(&text));
+            assert_eq!((fsr4["DARNER_MENU_FG_TYPE"].as_str(), fsr4["DARNER_MENU_PC_UPSCALE"].as_str()), ("fsr4", "quality"));
+        }
+        // F1's DLAA is not one of these: Native, and saving from here keeps it.
+        let dlaa = "DARNER_MENU_FG_TYPE=dlss\nDARNER_MENU_DLSS=dlaa\n";
+        let c = Choices::read("", "", dlaa);
+        assert_eq!(c.fsr, 0);
+        assert_eq!(lines(&c.engine(dlaa))["DARNER_MENU_DLSS"], "dlaa");
     }
 
     #[test]

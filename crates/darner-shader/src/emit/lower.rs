@@ -1619,6 +1619,12 @@ impl<'a> Lower<'a> {
             }
             if console_lanes || one_wave && s.lds_dwords > 0 {
                 s.wave_size = Some(wave);
+            } else if x.native.wave64 && wave == 64 && host_max_wave() == 64
+                && std::env::var_os("DARNER_WAVE64_ALL").is_some_and(|v| v == "1")
+            {
+                // `DARNER_WAVE64_ALL=1`: every console wave64 compute program runs in host waves of 64
+                // (else the driver picks 32 or 64 for those not named above)
+                s.wave_size = Some(64);
             }
         }
         // `with_exact_lds`: a folded program's LDS accesses in order across its lanes

@@ -4335,8 +4335,8 @@ pub(crate) fn card_accounting(room: bool, due: [u64; 5], never: Vec<(u64, u64)>,
 }
 
 /// What the player asked for with a key, done by the next look of
-/// [`let_go_idle`]: [`FLUSH_SOFT`] (F8) lets idle texture copies go now, to
-/// make room; [`FLUSH_HARD`] (F7) takes those idle for less too, also ones
+/// [`let_go_idle`]: [`FLUSH_SOFT`] (Shift+F8) lets idle texture copies go now, to
+/// make room; [`FLUSH_HARD`] (Ctrl+Shift+F8) takes those idle for less too, also ones
 /// that just came back, and gives back what else the host only keeps:
 /// texture staging buffers, spare scratch chunks, and the process's working
 /// set (its pages come back as they are touched). A long hitch.
@@ -4754,7 +4754,7 @@ pub(crate) fn let_go_idle() {
         crate::host::drop_spare_chunks();
         let emptied = empty_working_set();
         tracing::info!(
-            "hard flush (F7): also {staged} texture staging buffers ({} MB) let go and spare scratch chunks trimmed; \
+            "hard flush (Ctrl+Shift+F8): also {staged} texture staging buffers ({} MB) let go and spare scratch chunks trimmed; \
              working set given back: {emptied}",
             staged_bytes >> 20
         );
@@ -4764,7 +4764,7 @@ pub(crate) fn let_go_idle() {
         tracing::info!(
             "texture flush ({}): {} host copies let go, {} MB: {went} held by their texture alone ({} MB), {slot_went} shown by \
              slots ({} MB); the card used {} MB of a budget of {} MB before it",
-            if flush == FLUSH_HARD { "F7" } else { "F8" },
+            if flush == FLUSH_HARD { "Ctrl+Shift+F8" } else { "Shift+F8" },
             went + slot_went,
             (bytes + slot_bytes) >> 20,
             bytes >> 20,
@@ -5559,7 +5559,7 @@ fn slot_evict(video: Option<[u64; 4]>, idle_ms: u64, frames: u64, flush: u8) -> 
     }
     let protect_ms = if over_budget { 10_000 } else { PROTECT_MS };
     let job = SlotJob { need, evict_idle_ms, frames, frame, cutoff, protect_ms, flush };
-    // A flush (F7, F8) says at once what it let go, so it looks here; so
+    // A flush (Shift+F8, Ctrl+Shift+F8) says at once what it let go, so it looks here; so
     // does the sweep's own thread (`DARNER_SWEEP_OFF_THREAD`), already off
     // the submitting thread, which hands its look on to no other.
     let here = crate::host::sweeper::here();
@@ -5705,7 +5705,7 @@ fn slot_choose(look: SlotLook, job: &SlotJob) -> Vec<SlotVictim> {
 /// out at the next submission's sweep ([`slot_evict_ready`]), each texture
 /// looked at again first ([`slot_still_victim`]); one whose state changed
 /// in between is kept. The rules, the order and the caps are the same; only
-/// where and when the look runs moves. A flush (F7, F8) still looks on the
+/// where and when the look runs moves. A flush (Shift+F8, Ctrl+Shift+F8) still looks on the
 /// submitting thread. `DARNER_SLOT_EVICT_ASIDE=0`: every pass there, as
 /// before.
 #[cfg(windows)]

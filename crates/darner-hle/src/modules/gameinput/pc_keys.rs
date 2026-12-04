@@ -37,16 +37,24 @@ const SCAN_A: u32 = 0x1E;
 const SCAN_S: u32 = 0x1F;
 const SCAN_D: u32 = 0x20;
 const SCAN_E: u32 = 0x12;
+const SCAN_R: u32 = 0x13;
 const SCAN_F: u32 = 0x21;
 const SCAN_H: u32 = 0x23;
 const SCAN_X: u32 = 0x2d;
-const SCAN_BUTTONS: [(u32, u32); 5] = [
+const SCAN_BUTTONS: [(u32, u32); 6] = [
     (SCAN_F, Y),            // F: enter, leave a vehicle (also toggles drive mode)
     (0x2E, RIGHT_STICK),    // C: hold to look behind
     (0x2F, VIEW),           // V: View (the layout's TOUCHPAD_CONDITIONAL; unverified)
     (0x2C, DOWN),           // Z: HUD, radar
     (0x22, RIGHT),          // G: detonate
+    (0x32, VIEW),           // M: map (the pad's View, as V)
 ];
+
+/// Which way A+D pushes the right stick: up, or down with `DARNER_AD_RIGHT=down`.
+fn both_right() -> f32 {
+    static DOWN: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var_os("DARNER_AD_RIGHT").is_some_and(|v| v == "down"));
+    if *DOWN { -1.0 } else { 1.0 }
+}
 
 /// The title's PC layout (`KEY_BUTTONS`, `SCAN_BUTTONS`).
 /// In Vehicle/Boat mode (`drive && !menu`), `W` pulls `right_trigger` (gas),
@@ -74,6 +82,10 @@ pub(super) fn pc_keys_with(keys: &[KeyState], menu: bool, drive: bool) -> PadSta
         stick(at(SCAN_D), at(SCAN_A), at(SCAN_W), at(SCAN_S))
     };
     let (right_x, right_y) = stick(vk(b'L'), vk(b'J'), vk(b'I'), vk(b'K'));
+    // A and D held together on foot (they cancel otherwise): both sticks pushed, for the
+    // two-ring minigames whose prompts show W and the mouse (left stick up, right stick moved).
+    let both = !drive_world && !menu && at(SCAN_A) && at(SCAN_D) && !at(SCAN_W) && !at(SCAN_S);
+    let (left_y, right_y) = if both { (1.0, both_right()) } else { (left_y, right_y) };
     let mut buttons = KEY_BUTTONS
         .iter()
         .filter(|(key, _)| vk(*key))
@@ -102,6 +114,7 @@ pub(super) fn pc_keys_with(keys: &[KeyState], menu: bool, drive: bool) -> PadSta
                 (at(0x10), RIGHT_SHOULDER),        // Q: cover
                 (at(SCAN_E), Y),                   // E: interact
                 (at(SCAN_X), X),                   // X: melee
+                (at(SCAN_R), B),                   // R: reload (the pad's B; unarmed it ducks, as Ctrl)
             ] {
                 if down {
                     buttons |= button;
@@ -141,6 +154,20 @@ mod tests {
 
     fn key(scan_code: u32, virtual_key: u8) -> KeyState {
         KeyState { scan_code, virtual_key, ..Default::default() }
+    }
+
+    /// A and D together push both sticks on foot only; one of them still steps aside.
+    #[test]
+    fn a_and_d_push_both_sticks_on_foot() {
+        let ad = [key(SCAN_A, b'A'), key(SCAN_D, b'D')];
+        let foot = pc_keys_with(&ad, false, false);
+        assert_eq!((foot.left_x, foot.left_y, foot.right_y), (0.0, 1.0, 1.0));
+        let drive = pc_keys_with(&ad, false, true);
+        assert_eq!((drive.left_y, drive.right_y), (0.0, 0.0));
+        let r = pc_keys_with(&[key(SCAN_R, b'R')], false, false);
+        assert_eq!(r.buttons & B, B, "R reloads on foot");
+        let a = pc_keys_with(&[key(SCAN_A, b'A')], false, false);
+        assert_eq!((a.left_x, a.left_y, a.right_y), (-1.0, 0.0, 0.0));
     }
 
     /// On foot W walks and Esc pauses; in a menu Esc goes back and Enter accepts; driving, W is the gas.

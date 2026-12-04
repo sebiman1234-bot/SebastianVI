@@ -685,10 +685,9 @@ pub(super) fn scan(root: &Path) -> Vec<Mod> {
 
 /// The mods the program carries (`apps/darner/mods`): patches made of our edits only, which are
 /// rebuilt against the user's own game files, so nothing of the game is in them.
-const SHIPPED: [(&str, &str); 4] = [
+const SHIPPED: [(&str, &str); 3] = [
     ("pc-icons-v3", include_str!("../../mods/pc-icons-v3/mod.json")),
     ("pc-menus", include_str!("../../mods/pc-menus/mod.json")),
-    ("console-mod", include_str!("../../mods/console-mod/mod.json")),
     ("pc-graphics-menu", include_str!("../../mods/pc-graphics-menu/mod.json")),
 ];
 
