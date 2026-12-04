@@ -970,7 +970,7 @@ fn without_saved(args: &str, saved: &str) -> String {
 /// Where the menu saves: the file `DARNER_MENU_FILE` names (`darner play` sets it); else,
 /// however the game was started (a script, another launcher), the one `darner play` reads at
 /// every start, `darner-settings.txt` in `DARNER_HOME` or `%LOCALAPPDATA%\darner`.
-fn settings_file() -> Option<std::path::PathBuf> {
+pub(super) fn settings_file() -> Option<std::path::PathBuf> {
     let set = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty()).map(std::path::PathBuf::from);
     set("DARNER_MENU_FILE")
         .or_else(|| set("DARNER_HOME").map(|home| home.join("sebastianvi-settings.txt")))
@@ -2955,7 +2955,7 @@ fn followed(path: &Path) -> io::Result<std::path::PathBuf> {
 /// `bytes` as the whole of `path`: written and synced beside it, then put in its place, so the
 /// file is the old one or the new one. (`std::fs::write` empties it first: a full disk left it
 /// empty.)
-fn write_whole(path: &Path, bytes: &[u8]) -> io::Result<()> {
+pub(super) fn write_whole(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let dir = path.parent().filter(|dir| !dir.as_os_str().is_empty()).unwrap_or(Path::new("."));
     let mut pending = tempfile::NamedTempFile::new_in(dir)?;
     pending.write_all(bytes)?;

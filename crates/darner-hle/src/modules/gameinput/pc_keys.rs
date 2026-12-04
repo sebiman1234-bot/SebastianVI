@@ -46,13 +46,47 @@ const SCAN_BUTTONS: [(u32, u32); 5] = [
     (0x2E, RIGHT_STICK),    // C: hold to look behind
     (0x2C, DOWN),           // Z: HUD, radar
     (0x22, RIGHT),          // G: detonate
-    (0x32, VIEW),           // M: map (the pad's View; V is first person, by the trainer)
+    (0x32, VIEW),           // M: map (the pad's View; V is first person: aim + both sticks)
 ];
 
 /// The half period of the A+D sweep, up to down along the ring.
 const SWEEP_MS: u64 = 500;
 /// When A+D began to be held (ms of [`clock_ms`]), 0 while they are not.
 static BOTH_SINCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// V on foot: the game's own first-person view, as right click + Caps Lock gives it (aim, LT,
+/// with both sticks clicked): LT held [`V_AIM_MS`] from the press, the sticks clicked in
+/// the middle of it. `DARNER_V_MODE=view` holds the pad's View instead (`DARNER_V_HOLD_MS`).
+const V_AIM_MS: u64 = 400;
+const V_CLICK_MS: (u64, u64) = (150, 300);
+
+fn v_view_mode() -> bool {
+    static ON: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var("DARNER_V_MODE").is_ok_and(|v| v == "view"));
+    *ON
+}
+
+fn v_hold_ms() -> u64 {
+    static MS: std::sync::LazyLock<u64> =
+        std::sync::LazyLock::new(|| std::env::var("DARNER_V_HOLD_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(1000));
+    *MS
+}
+
+/// V's state: whether it is down, and when it was last pressed (ms of [`clock_ms`]).
+type VState = (std::sync::atomic::AtomicBool, std::sync::atomic::AtomicU64);
+static V: VState = (std::sync::atomic::AtomicBool::new(false), std::sync::atomic::AtomicU64::new(0));
+
+/// The ms since V was pressed at `now`, while under `window`: a press of V (`down`) starts it,
+/// however short; holding V does not stretch it.
+fn v_since(v: &VState, down: bool, now: u64, window: u64) -> Option<u64> {
+    use std::sync::atomic::Ordering::Relaxed;
+    if down && !v.0.swap(true, Relaxed) {
+        v.1.store(now, Relaxed);
+    } else if !down {
+        v.0.store(false, Relaxed);
+    }
+    let since = v.1.load(Relaxed);
+    (since != 0).then(|| now.saturating_sub(since)).filter(|t| *t < window)
+}
 
 fn clock_ms() -> u64 {
     static START: std::sync::LazyLock<std::time::Instant> = std::sync::LazyLock::new(std::time::Instant::now);
@@ -128,6 +162,21 @@ pub(super) fn pc_keys_with(keys: &[KeyState], menu: bool, drive: bool) -> PadSta
             .filter(|(scan, _)| at(*scan))
             .fold(0, |all, (_, bit)| all | bit)
         | if vk(0x1B) { if menu { B } else { MENU } } else { 0 };
+    // V: first person (on foot), or the pad's View held ([`V_AIM_MS`]).
+    let window = if v_view_mode() { v_hold_ms() } else { V_AIM_MS };
+    let v_aim = match v_since(&V, at(0x2F) && !menu && !drive_world, clock_ms(), window) {
+        Some(_) if v_view_mode() => {
+            buttons |= VIEW;
+            false
+        }
+        Some(t) => {
+            if (V_CLICK_MS.0..V_CLICK_MS.1).contains(&t) {
+                buttons |= LEFT_STICK | RIGHT_STICK;
+            }
+            true
+        }
+        None => false,
+    };
     if vk(0x20) || ((vk(0x0D) || at(SCAN_E)) && menu) {
         // A: accept in menus, jump on foot, handbrake in a vehicle.
         buttons |= A;
@@ -167,7 +216,7 @@ pub(super) fn pc_keys_with(keys: &[KeyState], menu: bool, drive: bool) -> PadSta
             }
         }
     }
-    let left_trigger = level(vk(0x2D)).max(if drive_world { level(at(SCAN_S)) } else { 0.0 });
+    let left_trigger = level(vk(0x2D) || v_aim).max(if drive_world { level(at(SCAN_S)) } else { 0.0 });
     let throttle = drive_world && at(SCAN_W) && !at(SCAN_S);
     let right_trigger = level(vk(0x2E)).max(level(throttle));
     PadState {
@@ -210,6 +259,17 @@ mod tests {
         let a = pc_keys_with(&[key(SCAN_A, b'A')], false, false);
         assert_eq!((a.left_x, a.left_y, a.right_y), (-1.0, 0.0, 0.0));
         assert_eq!(pc_keys_with(&[key(SCAN_A, b'A')], false, true).left_x, -1.0);
+    }
+
+    /// A tap of V holds View for the set time; holding V does not stretch it.
+    #[test]
+    fn v_presses_for_a_while_from_the_press() {
+        use std::sync::atomic::{AtomicBool, AtomicU64};
+        let v: VState = (AtomicBool::new(false), AtomicU64::new(0));
+        assert_eq!(v_since(&v, false, 100, 400), None);
+        assert_eq!((v_since(&v, true, 1000, 400), v_since(&v, false, 1100, 400), v_since(&v, false, 1399, 400)), (Some(0), Some(100), Some(399)));
+        assert_eq!(v_since(&v, false, 1400, 400), None);
+        assert_eq!((v_since(&v, true, 5000, 400), v_since(&v, true, 5300, 400), v_since(&v, true, 5400, 400)), (Some(0), Some(300), None), "held: once");
     }
 
     /// On foot W walks and Esc pauses; in a menu Esc goes back and Enter accepts; driving, W is the gas.

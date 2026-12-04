@@ -148,6 +148,7 @@ enum What {
     Console,
     Borderless,
     RayTracing,
+    WeakPc,
     // Advanced tab
     Defaults,
     // Game & Tools tab
@@ -239,6 +240,7 @@ const WIDGETS: &[Widget] = &[
     row(What::Console, Tab::Graphics, Kind::Step, "Console", 302 + PITCH, "The console the game believes it runs on: it picks its resolution and memory by it."),
     row(What::Borderless, Tab::Graphics, Kind::Switch, "Borderless full screen", 302 + 2 * PITCH, "The picture over the whole screen, without a window frame."),
     row(What::RayTracing, Tab::Graphics, Kind::Switch, "Ray-traced lighting", 302 + 3 * PITCH, "The game's own ray-traced indirect light: better lit interiors, about half the frame rate. Off by default. F1 can also pick the card's hardware rays."),
+    row(What::WeakPc, Tab::Graphics, Kind::Switch, "Weak PC preset", 302 + 4 * PITCH, "F1's ULTRA PERFORMANCE preset, for PCs that cannot play otherwise: the cheapest picture (Series S at 960x540), ray tracing off, less video memory, lighting estimates off. It looks a lot worse. It forces Series S, which greys out the FSR 4 rows. Shared with the F1 menu in game."),
     // --- Advanced tab ---
     button(What::Defaults, Scope::Tab(Tab::Performance), "RESTORE DEFAULTS", [LIST_X, 282, LIST_W, 38], "Everything as it is recommended: 1440p, FSR 4 Quality, frame generation 2x, no frame cap, ray tracing off. The game's place and the mods stay."),
     // --- Game & Tools tab ---
@@ -507,6 +509,7 @@ fn switch_of(what: What, c: &mut Choices) -> Option<&mut bool> {
         What::Framegen => &mut c.framegen,
         What::Borderless => &mut c.borderless,
         What::RayTracing => &mut c.ray_tracing,
+        What::WeakPc => &mut c.weak,
         What::SkipIntro => &mut c.skip_intro,
         _ => return None,
     })
@@ -516,8 +519,8 @@ fn switch_of(what: What, c: &mut Choices) -> Option<&mut bool> {
 /// (except `Play`, which acts as `CANCEL` while a build/warm progress job runs).
 fn usable(what: What, c: &Choices, has_progress: bool) -> bool {
     match what {
-        What::Fsr | What::FsrOutput => !c.series_s,
-        What::Framegen => !c.series_s && c.fsr != 0,
+        What::Fsr | What::FsrOutput => !c.no_pc_fsr(),
+        What::Framegen => !c.no_pc_fsr() && c.fsr != 0,
         What::Play => !BUSY.load(Ordering::Acquire) || has_progress,
         What::Shaders | What::WarmAll | What::RunSetup => !BUSY.load(Ordering::Acquire),
         _ => true,
@@ -542,7 +545,7 @@ fn cache_summary(health: CacheHealth) -> (String, u32) {
 fn short_profile_summary(c: &Choices) -> String {
     let mut parts: Vec<String> = Vec::new();
     parts.push(["1440P FROM A 1080P SCENE", "1440P", "4K"][c.output.min(2)].into());
-    let fsr_on = c.fsr != 0 && !c.series_s;
+    let fsr_on = c.fsr != 0 && !c.no_pc_fsr();
     if !fsr_on {
         parts.push("NATIVE".into());
     } else {
@@ -937,8 +940,8 @@ fn draw_inspector(c: &Canvas, s: &State, active_idx: Option<usize>) {
 
     let mut meta: Vec<(&str, String, u32)> = Vec::new();
     match wgt.what {
-        What::Fsr | What::FsrOutput | What::Framegen | What::Console | What::Borderless | What::RayTracing => {
-            if s.choices.series_s {
+        What::Fsr | What::FsrOutput | What::Framegen | What::Console | What::Borderless | What::RayTracing | What::WeakPc => {
+            if s.choices.no_pc_fsr() && wgt.what != What::WeakPc {
                 meta.push(("REQUIRES", "Xbox Series X mode".into(), AMBER));
             } else {
                 meta.push(("IN-GAME SYNC", "Shared with the F1 menu".into(), PINK));
@@ -2038,7 +2041,7 @@ fn act(window: HWND, what: What) {
             // The picture and the switches; the game's place, the mods and the mouse stay.
             let c = chosen(window);
             let d = Choices::default();
-            show(window, Choices { fsr: d.fsr, output: d.output, framegen: d.framegen, cap: d.cap, series_s: d.series_s, borderless: d.borderless, ray_tracing: d.ray_tracing, hardware_rt: d.hardware_rt, skip_intro: d.skip_intro, extra: d.extra, ..c });
+            show(window, Choices { fsr: d.fsr, output: d.output, framegen: d.framegen, cap: d.cap, series_s: d.series_s, weak: d.weak, borderless: d.borderless, ray_tracing: d.ray_tracing, hardware_rt: d.hardware_rt, skip_intro: d.skip_intro, extra: d.extra, ..c });
             refresh_cache(window);
             return;
         }
@@ -2815,6 +2818,18 @@ mod tests {
         // One of the menu's own is shown, and left by the next press.
         c.cap = "20.000".into();
         assert_eq!(values(What::Cap, &c).0.last().unwrap(), "50 fps");
+    }
+
+    #[test]
+    fn the_weak_pc_switch_greys_the_fsr_rows() {
+        let mut c = Choices::default();
+        assert!(usable(What::Fsr, &c, false) && usable(What::Framegen, &c, false));
+        *switch_of(What::WeakPc, &mut c).unwrap() = true;
+        assert!(!usable(What::Fsr, &c, false) && !usable(What::Framegen, &c, false) && usable(What::WeakPc, &c, false));
+        assert!(!short_profile_summary(&c).contains("FSR"));
+        // The last profile (DLSS Ultra Performance) is reachable by the stepper.
+        choose(What::Fsr, PROFILES.len() - 1, &mut c);
+        assert_eq!(c.fsr, PROFILES.len() - 1);
     }
 
     /// No other build or engine, and not the game's or its maker's name, is said by the window

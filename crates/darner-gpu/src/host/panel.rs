@@ -247,6 +247,36 @@ fn cycle() {
     let (panel, small) = next(shown().load(Ordering::Relaxed), line.load(Ordering::Relaxed));
     line.store(small, Ordering::Relaxed);
     shown().store(panel, Ordering::Relaxed);
+    keep(panel, small);
+}
+
+/// F3's choice kept for the next start: in the settings file (which an F1 restart keeps) and
+/// in the launcher's `fps_stats`, which it passes as `--set DARNER_PANEL` (the full panel came
+/// back at every start).
+fn keep(panel: bool, line: bool) {
+    let Some(file) = super::menu::settings_file() else { return };
+    let bit = |on: bool| if on { "1" } else { "0" };
+    let overlay = file.with_file_name("overlay.txt");
+    for (path, pairs) in [(file, vec![("DARNER_PANEL", bit(panel)), ("DARNER_FPS_LINE", bit(line))]), (overlay, vec![("fps_stats", bit(panel))])] {
+        let Ok(old) = std::fs::read_to_string(&path) else { continue };
+        let text = with_lines(&old, &pairs);
+        if let Err(e) = super::menu::write_whole(&path, text.as_bytes()) {
+            tracing::warn!(path = %path.display(), error = %e, "F3: the panel's choice not kept");
+        }
+    }
+}
+
+/// `old` with each of `pairs` as its `key=value` line (at the end), its other lines as they are.
+fn with_lines(old: &str, pairs: &[(&str, &str)]) -> String {
+    let mut text: String = old
+        .lines()
+        .filter(|l| l.split_once('=').is_none_or(|(k, _)| !pairs.iter().any(|(p, _)| *p == k.trim())))
+        .map(|l| format!("{l}\r\n"))
+        .collect();
+    for (k, v) in pairs {
+        text.push_str(&format!("{k}={v}\r\n"));
+    }
+    text
 }
 
 /// The state after F3, as (panel, line): panel -> line -> nothing -> panel.
@@ -1802,6 +1832,14 @@ mod tests {
             seen.push(state);
         }
         assert_eq!(seen, [(false, true), (false, false), (true, false), (false, true)]);
+    }
+
+    /// F3's choice replaces its own lines and keeps the others.
+    #[test]
+    fn f3_choice_is_written_over_its_own_lines() {
+        let old = "# Saved\r\nDARNER_PANEL=1\r\nDARNER_AMBIENT=1\nfps_stats = 1\r\n";
+        let text = with_lines(old, &[("DARNER_PANEL", "0"), ("fps_stats", "0")]);
+        assert_eq!(text, "# Saved\r\nDARNER_AMBIENT=1\r\nDARNER_PANEL=0\r\nfps_stats=0\r\n");
     }
 
     #[test]

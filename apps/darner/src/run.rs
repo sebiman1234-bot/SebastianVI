@@ -356,6 +356,11 @@ fn title_executable(given: &Path) -> Result<std::path::PathBuf> {
 /// (0xc0000094). So without DLSS the path is left out on Series X (a 1440p or
 /// 4K output), and on Series S (a 1920x1080 output) the scene is at 1280x720
 /// unless it is the output's own size.
+/// Whether the PC upscaler runs: on Series X always, on Series S only with the opt-in set to "1".
+fn series_s_pc_fsr_ok(series_x: bool, opt_in: Option<&str>) -> bool {
+    series_x || opt_in == Some("1")
+}
+
 #[cfg(windows)]
 fn upscaler_mode(
     wanted: bool,
@@ -454,7 +459,9 @@ pub fn run(
     // Generation does: the title renders through its FidelityFX path too.)
     // Series S keeps its established title dimensions. Series X uses the
     // existing startup scale patch only when the host upscaler passed preflight.
-    let pc_mode = pc_fsr && matches!(console, Console::SeriesX);
+    // `DARNER_SERIES_S_PC_FSR=1` (experimental, off by default) lets Series S use it too: the PC
+    // upscaler replaces the title's own FidelityFX dispatch, which is what stops there.
+    let pc_mode = pc_fsr && series_s_pc_fsr_ok(matches!(console, Console::SeriesX), std::env::var("DARNER_SERIES_S_PC_FSR").ok().as_deref());
     let (upscaler, changed) = upscaler_mode(
         available.dlss || available.framegen || available.fsr_framegen || pc_mode || fsr_path,
         // The PC upscaler takes the title's upscalings as DLSS does, so the
@@ -1999,6 +2006,8 @@ mod tests {
     fn the_titles_own_upscaler_gets_only_sizes_it_takes() {
         use super::upscaler_mode;
         use darner_hle::streamline::Mode;
+        assert!(super::series_s_pc_fsr_ok(true, None) && !super::series_s_pc_fsr_ok(false, None));
+        assert!(!super::series_s_pc_fsr_ok(false, Some("0")) && super::series_s_pc_fsr_ok(false, Some("1")));
         let all = [Mode::Dlaa, Mode::Quality, Mode::Balanced, Mode::Performance, Mode::UltraPerformance];
         for mode in all {
             // Nothing needs the path: it is not patched in.

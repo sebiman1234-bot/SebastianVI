@@ -26,6 +26,11 @@ pub(super) struct Choices {
     /// Milliseconds a frame, as the window steps them ([`CAPS`]); "0.000" is no cap.
     pub cap: String,
     pub series_s: bool,
+    /// F1's ULTRA PERFORMANCE preset (`DARNER_MENU_PRESET=ultra`): the start forces Series S
+    /// and the cheapest picture, whatever the other rows say.
+    pub weak: bool,
+    /// Experimental opt-in kept by hand in the engine's file: the PC upscaler on Series S too.
+    pub series_s_pc: bool,
     pub borderless: bool,
     pub ray_tracing: bool,
     /// Ray tracing on the card's own cores (set in F1): kept when the switch is not touched.
@@ -72,18 +77,19 @@ fn sens_step(text: &str) -> Option<usize> {
 /// their names; the first is no PC upscaler. From [`DLSS_FROM`] on, NVIDIA's DLSS upscaler
 /// in that mode (`DARNER_MENU_FG_TYPE=dlss`, the mode as F1's `DARNER_MENU_DLSS`), for
 /// GeForce RTX cards, where FSR 4 does not run.
-pub(super) const PROFILES: [(&str, &str); 8] = [
+pub(super) const PROFILES: [(&str, &str); 9] = [
     ("off", "Native (game's own anti-aliasing)"),
     ("quality", "FSR 4 Quality"),
     ("balanced", "FSR 4 Balanced"),
     ("performance", "FSR 4 Performance"),
+    ("ultraperformance", "FSR 4 Ultra Performance"),
     ("quality", "DLSS Quality"),
     ("balanced", "DLSS Balanced"),
     ("performance", "DLSS Performance"),
     ("ultraperformance", "DLSS Ultra Performance"),
 ];
 /// The first DLSS profile of [`PROFILES`]; the ones before it (but the first) are FSR 4's.
-pub(super) const DLSS_FROM: usize = 4;
+pub(super) const DLSS_FROM: usize = 5;
 
 /// Whether profile `idx` is one of FSR 4's.
 pub(super) fn is_fsr4(idx: usize) -> bool {
@@ -105,11 +111,12 @@ pub(super) const OUTPUTS: [(&str, u32, &str); 3] =
 /// The profile `idx` named with the scene height it upscales from to the output height:
 /// Quality 2/3, Balanced 1/1.7, Performance 1/2, Ultra Performance 1/3, truncated.
 pub(super) fn profile_label(idx: usize, output: u32) -> String {
-    let from = match idx {
-        1 | 4 => output * 2 / 3,
-        2 | 5 => output * 10 / 17,
-        3 | 6 => output / 2,
-        7 => output / 3,
+    // The ratio comes from the mode key, so no index of PROFILES is hardcoded here.
+    let from = match PROFILES[idx.min(PROFILES.len() - 1)].0 {
+        "quality" => output * 2 / 3,
+        "balanced" => output * 10 / 17,
+        "performance" => output / 2,
+        "ultraperformance" => output / 3,
         _ => return PROFILES[0].1.to_owned(),
     };
     format!("{} ({from}p \u{2192} {output}p)", PROFILES[idx].1)
@@ -142,6 +149,8 @@ impl Default for Choices {
             fg_kind: String::new(),
             cap: CAPS[3].0.into(),
             series_s: false,
+            weak: false,
+            series_s_pc: false,
             borderless: true,
             ray_tracing: false,
             hardware_rt: false,
@@ -186,11 +195,20 @@ fn without_line(text: &str, key: &str) -> String {
 /// The launcher's own key in the engine's file for the PC upscaler's mode (a `DARNER_MENU_`
 /// name is never a switch of the run, and the F1 menu keeps lines it does not know).
 const UPSCALE: &str = "DARNER_MENU_PC_UPSCALE";
+/// F1's PRESETS row; only `ultra` is acted on at a start (`play::settings`), the rest only
+/// set F1's rows when picked in the menu.
+const PRESET: &str = "DARNER_MENU_PRESET";
 /// The engine's settings version (`play::SETTINGS_VERSION`): a file without it is taken for
 /// an older build's.
 const VERSION: (&str, &str) = ("DARNER_MENU_SETTINGS_VERSION", "2");
 
 impl Choices {
+    /// Whether the PC upscaler (and its frame generation) is out: the run is Series S, picked or
+    /// forced by the ultra preset, unless `DARNER_SERIES_S_PC_FSR=1` is in the engine's file.
+    pub(super) fn no_pc_fsr(&self) -> bool {
+        (self.series_s || self.weak) && !self.series_s_pc
+    }
+
     /// From the launcher's file, the overlay's and the engine's.
     pub(super) fn read(own: &str, menu: &str, engine: &str) -> Choices {
         let (own, menu, engine) = (lines(own), lines(menu), lines(engine));
@@ -242,6 +260,8 @@ impl Choices {
         if let Some(console) = get("DARNER_MENU_CONSOLE") {
             c.series_s = console == "series-s";
         }
+        c.weak = get(PRESET) == Some("ultra");
+        c.series_s_pc = get("DARNER_SERIES_S_PC_FSR") == Some("1");
         if let Some(rt) = get("DARNER_MENU_RT") {
             (c.ray_tracing, c.hardware_rt) = (rt != "off", rt == "hardware");
         }
@@ -323,6 +343,10 @@ impl Choices {
         if write("DARNER_MENU_CONSOLE", self.series_s == was.series_s) {
             text = with_line(&text, "DARNER_MENU_CONSOLE", if self.series_s { "series-s" } else { "series-x" });
         }
+        // Only a change made here is written: F1's own preset (low, medium...) stays otherwise.
+        if self.weak != was.weak {
+            text = with_line(&text, PRESET, if self.weak { "ultra" } else { "custom" });
+        }
         let rt = match (self.ray_tracing, self.hardware_rt) {
             (false, _) => "off",
             (true, true) => "hardware",
@@ -346,7 +370,7 @@ impl Choices {
         let mut set = |k: &str, v: &str| out.insert(k.to_owned(), v.to_owned());
         // The PC upscaler's mode (the engine's own default is quality).
         // (DLSS's profiles: the start takes the mode from `DARNER_MENU_DLSS`, which `engine` writes.)
-        if is_fsr4(self.fsr) && !self.series_s {
+        if is_fsr4(self.fsr) && !self.no_pc_fsr() {
             set("DARNER_DLSS_MODE", PROFILES[self.fsr].0);
         }
         if self.skip_intro {
@@ -389,6 +413,7 @@ mod tests {
     #[test]
     fn profile_labels_follow_the_output() {
         let all = |h| (1..4).map(|i| profile_label(i, h)).collect::<Vec<_>>();
+        assert_eq!(profile_label(4, 1440), format!("FSR 4 Ultra Performance (480p {} 1440p)", '\u{2192}'));
         let arrow = '\u{2192}';
         assert_eq!(
             all(1440),
@@ -441,6 +466,41 @@ mod tests {
     }
 
     #[test]
+    fn fsr_4_ultra_performance_round_trips() {
+        let c = Choices { fsr: 4, ..Choices::default() };
+        assert_eq!(PROFILES[4], ("ultraperformance", "FSR 4 Ultra Performance"));
+        assert!(is_fsr4(4) && !is_dlss(4) && is_dlss(DLSS_FROM));
+        let text = c.engine("");
+        let e = lines(&text);
+        assert_eq!((e["DARNER_MENU_FG_TYPE"].as_str(), e["DARNER_MENU_PC_UPSCALE"].as_str()), ("fsr4", "ultraperformance"));
+        assert_eq!(c.settings()["DARNER_DLSS_MODE"], "ultraperformance");
+        assert_eq!(Choices::read("", "", &text), c);
+        // An older file names the mode, not an index, so it still reads.
+        assert_eq!(Choices::read("", "", "DARNER_MENU_FG_TYPE=fsr4\nDARNER_MENU_PC_UPSCALE=ultraperformance\n").fsr, 4);
+        assert_eq!(Choices::read("", "", "DARNER_MENU_FG_TYPE=fsr4\nDARNER_MENU_PC_UPSCALE=performance\n").fsr, 3);
+    }
+
+    #[test]
+    fn the_weak_pc_preset_is_f1s_ultra_preset() {
+        let on = Choices { weak: true, ..Choices::default() };
+        let text = on.engine("");
+        assert_eq!(lines(&text)["DARNER_MENU_PRESET"], "ultra");
+        assert!(Choices::read("", "", &text).weak);
+        // Ultra forces Series S, so there is no PC upscaler mode of ours...
+        assert!(!on.settings().contains_key("DARNER_DLSS_MODE"));
+        // ... unless the experimental opt-in is in the engine's file.
+        let opt = Choices::read("", "", &format!("{text}DARNER_SERIES_S_PC_FSR=1\n"));
+        assert!(opt.series_s_pc && !opt.no_pc_fsr() && Choices { fsr: 1, ..opt }.settings().contains_key("DARNER_DLSS_MODE"));
+        assert!(Choices { series_s: true, ..Choices::default() }.no_pc_fsr());
+        // Off again writes "custom"; untouched, F1's own preset stays.
+        assert_eq!(lines(&Choices::default().engine(&text))["DARNER_MENU_PRESET"], "custom");
+        let low = "DARNER_MENU_PRESET=low\n";
+        assert_eq!(lines(&Choices::default().engine(low))["DARNER_MENU_PRESET"], "low");
+        assert!(!Choices::read("", "", low).weak);
+        assert!(!lines(&Choices::default().engine("")).contains_key("DARNER_MENU_PRESET"));
+    }
+
+    #[test]
     fn dlss_profiles_come_after_fsr_4s_and_map_onto_f1s_dlss_mode() {
         let arrow = '\u{2192}';
         let labels = (DLSS_FROM..PROFILES.len()).map(|i| profile_label(i, 1440)).collect::<Vec<_>>();
@@ -453,7 +513,7 @@ mod tests {
                 format!("DLSS Ultra Performance (480p {arrow} 1440p)"),
             ]
         );
-        for (fsr, mode) in [(4, "quality"), (5, "balanced"), (6, "performance"), (7, "ultraperformance")] {
+        for (fsr, mode) in [(5, "quality"), (6, "balanced"), (7, "performance"), (8, "ultraperformance")] {
             let c = Choices { fsr, fg_kind: "dlss".into(), ..Choices::default() };
             let text = c.engine("DARNER_MENU_FG_TYPE=fsr4\nDARNER_MENU_PC_UPSCALE=balanced\n");
             let e = lines(&text);
