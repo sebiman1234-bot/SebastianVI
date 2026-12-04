@@ -282,35 +282,58 @@ impl Choices {
     /// The engine's file (`old`, which F1 may have written) with the picture chosen here;
     /// its other lines stay.
     pub(super) fn engine(&self, old: &str) -> String {
+        // Only a row changed here (or missing) is written: F1's values the window cannot show
+        // (frame generation 3x/4x, a frame rate between its caps, stretch) were written over
+        // whenever the window closed after a game, F1's SAVE AND RESTART lost.
+        let (was, has) = (Choices::read("", "", old), lines(old));
+        let write = |key: &str, same: bool| !same || !has.contains_key(key);
+        let picture_same = self.fsr == was.fsr && self.fg_kind == was.fg_kind;
         let fsr = self.fsr.min(PROFILES.len() - 1);
         let (pc_fsr, dlss) = (is_fsr4(fsr), is_dlss(fsr));
-        let mut text = with_line(old, "DARNER_MENU_RES", OUTPUTS[self.output.min(OUTPUTS.len() - 1)].0);
+        let mut text = old.to_owned();
+        if write("DARNER_MENU_RES", self.output == was.output) {
+            text = with_line(&text, "DARNER_MENU_RES", OUTPUTS[self.output.min(OUTPUTS.len() - 1)].0);
+        }
         // FSR 4's kind is what turns the PC upscaler on in this engine, DLSS's (with its mode)
         // DLSS's upscaler. Native, the kind chosen here (`fg_kind`), else another picked in F1
         // (DLSS's, FSR 3's), is left as it is.
         let kept = (!self.fg_kind.is_empty()).then(|| self.fg_kind.clone()).or_else(|| lines(old).get("DARNER_MENU_FG_TYPE").cloned());
         let kind = if dlss { Some("dlss".to_owned()) } else { kept.filter(|k| !pc_fsr && k != "fsr4") };
-        text = with_line(&text, "DARNER_MENU_FG_TYPE", if pc_fsr { "fsr4" } else { kind.as_deref().unwrap_or("auto") });
-        if dlss {
-            text = with_line(&text, DLSS_KEY, PROFILES[fsr].0);
-        } else if lines(old).get(DLSS_KEY).is_some_and(|m| PROFILES[DLSS_FROM..].iter().any(|(k, _)| k == m)) {
-            // Away from a DLSS profile: the game's own picture, as "Native" says (F1's DLAA stays).
-            text = with_line(&text, DLSS_KEY, "off");
+        if write("DARNER_MENU_FG_TYPE", picture_same) {
+            text = with_line(&text, "DARNER_MENU_FG_TYPE", if pc_fsr { "fsr4" } else { kind.as_deref().unwrap_or("auto") });
+            if dlss {
+                text = with_line(&text, DLSS_KEY, PROFILES[fsr].0);
+            } else if lines(old).get(DLSS_KEY).is_some_and(|m| PROFILES[DLSS_FROM..].iter().any(|(k, _)| k == m)) {
+                // Away from a DLSS profile: the game's own picture, as "Native" says (F1's DLAA stays).
+                text = with_line(&text, DLSS_KEY, "off");
+            }
         }
         // DLSS's and FSR 3's frame generation run without the PC upscaler; the engine itself
         // leaves them off where NVIDIA's files (or the DLSS upscaling FSR 3 rides on) are missing.
         let fg_runs = pc_fsr || matches!(kind.as_deref(), Some("dlss" | "fsr"));
-        text = with_line(&text, UPSCALE, if pc_fsr { PROFILES[fsr].0 } else { "off" });
-        text = with_line(&text, "DARNER_MENU_FRAMEGEN", if self.framegen && fg_runs { "2" } else { "0" });
-        text = with_line(&text, "DARNER_MENU_FPS", &fps_of(&self.cap).to_string());
-        text = with_line(&text, "DARNER_MENU_CONSOLE", if self.series_s { "series-s" } else { "series-x" });
+        if write(UPSCALE, picture_same) {
+            text = with_line(&text, UPSCALE, if pc_fsr { PROFILES[fsr].0 } else { "off" });
+        }
+        if write("DARNER_MENU_FRAMEGEN", picture_same && self.framegen == was.framegen) {
+            text = with_line(&text, "DARNER_MENU_FRAMEGEN", if self.framegen && fg_runs { "2" } else { "0" });
+        }
+        if write("DARNER_MENU_FPS", self.cap == was.cap) {
+            text = with_line(&text, "DARNER_MENU_FPS", &fps_of(&self.cap).to_string());
+        }
+        if write("DARNER_MENU_CONSOLE", self.series_s == was.series_s) {
+            text = with_line(&text, "DARNER_MENU_CONSOLE", if self.series_s { "series-s" } else { "series-x" });
+        }
         let rt = match (self.ray_tracing, self.hardware_rt) {
             (false, _) => "off",
             (true, true) => "hardware",
             (true, false) => "software",
         };
-        text = with_line(&text, "DARNER_MENU_RT", rt);
-        text = if self.borderless { with_line(&text, "DARNER_FULLSCREEN", "1") } else { without_line(&text, "DARNER_FULLSCREEN") };
+        if write("DARNER_MENU_RT", (self.ray_tracing, self.hardware_rt) == (was.ray_tracing, was.hardware_rt)) {
+            text = with_line(&text, "DARNER_MENU_RT", rt);
+        }
+        if self.borderless != was.borderless || old.trim().is_empty() {
+            text = if self.borderless { with_line(&text, "DARNER_FULLSCREEN", "1") } else { without_line(&text, "DARNER_FULLSCREEN") };
+        }
         // Last, as the engine writes it.
         let version = lines(&text).get(VERSION.0).cloned().unwrap_or_else(|| VERSION.1.to_owned());
         with_line(&text, VERSION.0, &version)

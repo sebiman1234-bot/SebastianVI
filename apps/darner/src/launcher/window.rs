@@ -109,8 +109,6 @@ enum Tab {
 
 impl Tab {
     const ALL: [Tab; 6] = [Tab::Home, Tab::Graphics, Tab::Performance, Tab::Tools, Tab::Mods, Tab::About];
-    /// The setup's pages in order.
-    const SETUP: [Tab; 3] = [Tab::SetupGame, Tab::Graphics, Tab::SetupRun];
 
     fn prev(self) -> Tab {
         let i = Self::ALL.iter().position(|&t| t == self).unwrap_or(0);
@@ -2780,7 +2778,7 @@ mod tests {
 
     #[test]
     fn nothing_lies_over_anything_else_or_outside() {
-        for tab in Tab::ALL.into_iter().chain(Tab::SETUP) {
+        for tab in Tab::ALL.into_iter().chain([Tab::SetupGame, Tab::Graphics, Tab::SetupRun]) {
             let visible: Vec<(usize, &Widget)> = WIDGETS
                 .iter()
                 .enumerate()

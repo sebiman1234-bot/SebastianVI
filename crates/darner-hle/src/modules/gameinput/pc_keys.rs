@@ -41,19 +41,38 @@ const SCAN_R: u32 = 0x13;
 const SCAN_F: u32 = 0x21;
 const SCAN_H: u32 = 0x23;
 const SCAN_X: u32 = 0x2d;
-const SCAN_BUTTONS: [(u32, u32); 6] = [
+const SCAN_BUTTONS: [(u32, u32); 5] = [
     (SCAN_F, Y),            // F: enter, leave a vehicle (also toggles drive mode)
     (0x2E, RIGHT_STICK),    // C: hold to look behind
-    (0x2F, VIEW),           // V: View (the layout's TOUCHPAD_CONDITIONAL; unverified)
     (0x2C, DOWN),           // Z: HUD, radar
     (0x22, RIGHT),          // G: detonate
-    (0x32, VIEW),           // M: map (the pad's View, as V)
+    (0x32, VIEW),           // M: map (the pad's View; V is first person, by the trainer)
 ];
 
-/// Which way A+D pushes the right stick: up, or down with `DARNER_AD_RIGHT=down`.
-fn both_right() -> f32 {
-    static DOWN: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var_os("DARNER_AD_RIGHT").is_some_and(|v| v == "down"));
-    if *DOWN { -1.0 } else { 1.0 }
+/// The half period of the A+D sweep, up to down along the ring.
+const SWEEP_MS: u64 = 500;
+/// When A+D began to be held (ms of [`clock_ms`]), 0 while they are not.
+static BOTH_SINCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn clock_ms() -> u64 {
+    static START: std::sync::LazyLock<std::time::Instant> = std::sync::LazyLock::new(std::time::Instant::now);
+    START.elapsed().as_millis() as u64 + 1
+}
+
+/// Both sticks for A+D held together `held_ms`: the two-ring minigames (hotwiring a car:
+/// W and the mouse in half rings) swept mirrored along the inner half rings, up to down and
+/// back. `DARNER_AD_MODE=hold` pushes them toward each other instead, `up` both up.
+fn both_sticks(held_ms: u64) -> (f32, f32, f32, f32) {
+    static MODE: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| std::env::var("DARNER_AD_MODE").unwrap_or_default());
+    match MODE.as_str() {
+        "hold" => (1.0, 0.0, -1.0, 0.0),
+        "up" => (0.0, 1.0, 0.0, 1.0),
+        _ => {
+            let p = (held_ms % (2 * SWEEP_MS)) as f32 / SWEEP_MS as f32;
+            let (s, c) = ((if p > 1.0 { 2.0 - p } else { p }) * std::f32::consts::PI).sin_cos();
+            (s, c, -s, c)
+        }
+    }
 }
 
 /// The title's PC layout (`KEY_BUTTONS`, `SCAN_BUTTONS`).
@@ -82,10 +101,24 @@ pub(super) fn pc_keys_with(keys: &[KeyState], menu: bool, drive: bool) -> PadSta
         stick(at(SCAN_D), at(SCAN_A), at(SCAN_W), at(SCAN_S))
     };
     let (right_x, right_y) = stick(vk(b'L'), vk(b'J'), vk(b'I'), vk(b'K'));
-    // A and D held together on foot (they cancel otherwise): both sticks pushed, for the
-    // two-ring minigames whose prompts show W and the mouse (left stick up, right stick moved).
-    let both = !drive_world && !menu && at(SCAN_A) && at(SCAN_D) && !at(SCAN_W) && !at(SCAN_S);
-    let (left_y, right_y) = if both { (1.0, both_right()) } else { (left_y, right_y) };
+    // A and D held together (they cancel otherwise), on foot or in the driver's seat (where
+    // hotwiring happens): both sticks swept for the two-ring minigames ([`both_sticks`]).
+    let both = !menu && at(SCAN_A) && at(SCAN_D) && !at(SCAN_W) && !at(SCAN_S);
+    let since = if both {
+        match BOTH_SINCE.load(std::sync::atomic::Ordering::Relaxed) {
+            0 => {
+                let now = clock_ms();
+                BOTH_SINCE.store(now, std::sync::atomic::Ordering::Relaxed);
+                now
+            }
+            t => t,
+        }
+    } else {
+        BOTH_SINCE.store(0, std::sync::atomic::Ordering::Relaxed);
+        0
+    };
+    let (left_x, left_y, right_x, right_y) =
+        if both { both_sticks(clock_ms().saturating_sub(since)) } else { (left_x, left_y, right_x, right_y) };
     let mut buttons = KEY_BUTTONS
         .iter()
         .filter(|(key, _)| vk(*key))
@@ -156,18 +189,27 @@ mod tests {
         KeyState { scan_code, virtual_key, ..Default::default() }
     }
 
-    /// A and D together push both sticks on foot only; one of them still steps aside.
+    /// A and D together sweep both sticks, mirrored, from up (on foot and driving); one of
+    /// them still steps aside or steers.
     #[test]
-    fn a_and_d_push_both_sticks_on_foot() {
+    fn a_and_d_sweep_both_sticks() {
+        assert_eq!(both_sticks(0), (0.0, 1.0, -0.0, 1.0));
+        let (lx, ly, rx, ry) = both_sticks(SWEEP_MS / 2);
+        assert!((lx - 1.0).abs() < 1e-5 && ly.abs() < 1e-5 && (rx + 1.0).abs() < 1e-5 && ry.abs() < 1e-5);
+        let (_, ly, _, ry) = both_sticks(SWEEP_MS);
+        assert!((ly + 1.0).abs() < 1e-5 && (ry + 1.0).abs() < 1e-5);
+        assert_eq!(both_sticks(2 * SWEEP_MS), both_sticks(0));
         let ad = [key(SCAN_A, b'A'), key(SCAN_D, b'D')];
-        let foot = pc_keys_with(&ad, false, false);
-        assert_eq!((foot.left_x, foot.left_y, foot.right_y), (0.0, 1.0, 1.0));
-        let drive = pc_keys_with(&ad, false, true);
-        assert_eq!((drive.left_y, drive.right_y), (0.0, 0.0));
+        for drive in [false, true] {
+            let p = pc_keys_with(&ad, false, drive);
+            assert!(p.left_x >= 0.0 && (p.left_x + p.right_x).abs() < 1e-5 && (p.left_y - p.right_y).abs() < 1e-5);
+        }
+        assert_eq!(pc_keys_with(&ad, true, false).left_y, 0.0, "not in a menu");
         let r = pc_keys_with(&[key(SCAN_R, b'R')], false, false);
         assert_eq!(r.buttons & B, B, "R reloads on foot");
         let a = pc_keys_with(&[key(SCAN_A, b'A')], false, false);
         assert_eq!((a.left_x, a.left_y, a.right_y), (-1.0, 0.0, 0.0));
+        assert_eq!(pc_keys_with(&[key(SCAN_A, b'A')], false, true).left_x, -1.0);
     }
 
     /// On foot W walks and Esc pauses; in a menu Esc goes back and Enter accepts; driving, W is the gas.

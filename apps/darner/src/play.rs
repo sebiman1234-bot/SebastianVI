@@ -2084,25 +2084,6 @@ pub(crate) fn minimise_console(ours: bool) {
     }
 }
 
-/// The console window back on the screen, for an error to be read.
-pub(crate) fn restore_console() {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{SW_RESTORE, ShowWindow};
-    if let Some(window) = console_window() {
-        // SAFETY: a window handle just asked for.
-        unsafe { ShowWindow(window, SW_RESTORE) };
-    }
-}
-
-/// After a start that went wrong in a window of its own (a double click):
-/// the text stays until a key is pressed.
-pub(crate) fn hold_window() {
-    if std::io::stdin().is_terminal() {
-        print!("Press Enter to close this window.");
-        let _ = std::io::stdout().flush();
-        let _ = std::io::stdin().read_line(&mut String::new());
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

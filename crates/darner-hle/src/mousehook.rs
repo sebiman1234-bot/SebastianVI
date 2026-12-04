@@ -189,30 +189,6 @@ pub fn sync_vehicle_auto_center_from_env() {
     AUTO_CENTER_DISABLED.store(env_auto_center_disabled(), Ordering::Relaxed);
 }
 
-/// Toggles vehicle camera auto-center bypass (`F8` hotkey) and syncs the
-/// environment variable so the F1 menu stays consistent. Returns the new
-/// `disabled` state (`true` = auto-center bypassed).
-pub fn toggle_vehicle_auto_center() -> bool {
-    let prev = AUTO_CENTER_DISABLED
-        .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |v| Some(!v))
-        .unwrap_or_else(|v| v);
-    let disabled = !prev;
-    // SAFETY: Windows environment block is synchronized by std's lock;
-    // `menu.rs` and `sync_vehicle_auto_center_from_env` follow the same contract.
-    unsafe {
-        if disabled {
-            std::env::remove_var("DARNER_VEHICLE_AUTO_CENTER");
-        } else {
-            std::env::set_var("DARNER_VEHICLE_AUTO_CENTER", "1");
-        }
-    }
-    tracing::info!(
-        auto_center_disabled = disabled,
-        "vehicle camera auto-center toggled (F8)"
-    );
-    disabled
-}
-
 /// Returns the title's current simulation millisecond clock (`ENGINE_TIME_MS`),
 /// or `None` when the hook is not installed.
 pub fn engine_time_ms() -> Option<u32> {
@@ -1828,7 +1804,7 @@ pub unsafe fn install(base: usize) {
                     site = format_args!("{:#x}", PREFERRED + AUTO_CENTER_CALL_SITE),
                     target = format_args!("{:#x}", PREFERRED + AUTO_CENTER_TARGET),
                     disabled = vehicle_auto_center_disabled(),
-                    "vehicle camera auto-center hook installed (F8 / F1 toggle)"
+                    "vehicle camera auto-center hook installed (F1 toggle)"
                 ),
                 Err(e) => tracing::warn!(
                     error = %e,
@@ -2291,20 +2267,6 @@ mod tests {
             assert_eq!(read_f32(0x178), 0.0);
             assert!((read_f32(0x17c) - 0.42).abs() < 1e-6);
         }
-    }
-
-    #[test]
-    fn vehicle_auto_center_toggle_flips_state_and_syncs_env() {
-        let initial = vehicle_auto_center_disabled();
-        let toggled = toggle_vehicle_auto_center();
-        assert_eq!(toggled, !initial);
-        assert_eq!(vehicle_auto_center_disabled(), toggled);
-        assert_eq!(env_auto_center_disabled(), toggled);
-
-        // Restore original state cleanly.
-        let restored = toggle_vehicle_auto_center();
-        assert_eq!(restored, initial);
-        assert_eq!(vehicle_auto_center_disabled(), initial);
     }
 
     #[test]

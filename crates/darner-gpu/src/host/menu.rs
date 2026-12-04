@@ -946,6 +946,27 @@ fn get(var: &str) -> String {
     std::env::var(var).unwrap_or_default()
 }
 
+/// The restart's arguments (`DARNER_MENU_ARGS`) without each `--set 'NAME=value'` whose name
+/// (`VICTORY_X` read as `DARNER_X`) has a line in the settings file `saved`.
+fn without_saved(args: &str, saved: &str) -> String {
+    let named = |k: &str| k.strip_prefix("VICTORY_").map_or_else(|| k.to_owned(), |rest| format!("DARNER_{rest}"));
+    let keys: Vec<String> = saved
+        .lines()
+        .filter(|l| !l.trim_start().starts_with('#'))
+        .filter_map(|l| l.split_once('=').map(|(k, _)| named(k.trim())))
+        .collect();
+    let mut parts = args.split(" --set ");
+    let mut out = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        let key = part.trim_start_matches('\'').split('=').next().unwrap_or_default().trim();
+        if !keys.contains(&named(key)) {
+            out.push_str(" --set ");
+            out.push_str(part);
+        }
+    }
+    out
+}
+
 /// Where the menu saves: the file `DARNER_MENU_FILE` names (`darner play` sets it); else,
 /// however the game was started (a script, another launcher), the one `darner play` reads at
 /// every start, `darner-settings.txt` in `DARNER_HOME` or `%LOCALAPPDATA%\darner`.
@@ -2250,7 +2271,12 @@ impl Menu {
         let (play, args) = match std::env::var_os("DARNER_MENU_PLAY") {
             // By its variable, not its text: PowerShell also reads typographic quotes as quotes,
             // and a launcher's path with one broke the quoted command (#563).
-            Some(_) => ("$env:DARNER_MENU_PLAY".to_owned(), get("DARNER_MENU_ARGS")),
+            // Without the launcher's `--set` of what F1 saved: a `--set` wins over the file, and
+            // SAVE AND RESTART kept the launcher's old PANEL / MNK over the player's new choice.
+            Some(_) => {
+                let saved = settings_file().and_then(|f| std::fs::read_to_string(f).ok()).unwrap_or_default();
+                ("$env:DARNER_MENU_PLAY".to_owned(), without_saved(&get("DARNER_MENU_ARGS"), &saved))
+            }
             None => {
                 let Some(exe) = std::env::current_exe().ok().filter(|_| own_command) else {
                     self.note = "SAVED. START THE LAUNCHER AGAIN YOURSELF".to_owned();
@@ -3881,6 +3907,15 @@ mod tests {
         let lines = check(&menu);
         assert!(lines.iter().any(|l| l == &format!("  {PICK_NONE}")));
         assert!(lines.iter().any(|l| l == &format!("> {PICK_BACK}")));
+    }
+
+    /// SAVE AND RESTART leaves out the launcher's `--set` of each switch F1 saved.
+    #[test]
+    fn a_restart_drops_the_launchers_set_of_what_f1_saved() {
+        let args = "play $env:DARNER_MENU_EXE --res '1440' --set 'DARNER_PANEL=1' --set 'DARNER_MNK=1' --set 'VICTORY_ESC_MENU=1'";
+        let saved = "# Saved by the F1 menu\r\nDARNER_PANEL=0\r\nDARNER_ESC_MENU=0\r\nDARNER_MENU_RES=1440\r\n";
+        assert_eq!(super::without_saved(args, saved), "play $env:DARNER_MENU_EXE --res '1440' --set 'DARNER_MNK=1'");
+        assert_eq!(super::without_saved(args, ""), args);
     }
 
     #[test]
